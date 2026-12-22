@@ -176,7 +176,7 @@ function getPaymentSettings(db: DatabaseSync): PaymentSettingsRow {
       `SELECT merchant_name, merchant_upi_id, bank_account_name, bank_account_number, bank_ifsc, bank_name, updated_at
        FROM institute_payment_settings WHERE id = 1`
     )
-    .get() as PaymentSettingsRow | undefined;
+    .get() as unknown as PaymentSettingsRow | undefined;
   return {
     merchant_name:
       row?.merchant_name?.trim() || process.env.MERCHANT_NAME?.trim() || 'SSR Technologies',
@@ -1979,7 +1979,7 @@ export function createApp(): express.Express {
          FROM payment_orders
          WHERE order_ref = ? AND user_id = ? AND provider = 'razorpay_live'`
       )
-      .get(orderRef, req.auth!.userId) as PaymentOrderRow | undefined;
+      .get(orderRef, req.auth!.userId) as unknown as PaymentOrderRow | undefined;
 
     if (!order || order.razorpay_order_id !== rzpOrderId) {
       res.status(404).json({ error: MSG.ORDER_NOT_FOUND });
@@ -2100,7 +2100,7 @@ export function createApp(): express.Express {
                   payable_amount, payment_method, provider, razorpay_order_id, razorpay_payment_id, utr_reference, status
            FROM payment_orders WHERE razorpay_order_id = ?`
         )
-        .get(String(payEntity.order_id)) as PaymentOrderRow | undefined;
+        .get(String(payEntity.order_id)) as unknown as PaymentOrderRow | undefined;
 
       if (order && Number(payEntity.amount) === order.payable_amount * 100) {
         fulfillVerifiedOrder(db, order, {
@@ -3217,7 +3217,7 @@ export function createApp(): express.Express {
                 payable_amount, payment_method, provider, razorpay_order_id, razorpay_payment_id, utr_reference, status
          FROM payment_orders WHERE id = ?`
       )
-      .get(id) as PaymentOrderRow | undefined;
+      .get(id) as unknown as PaymentOrderRow | undefined;
 
     if (!order) {
       res.status(404).json({ error: MSG.ORDER_NOT_FOUND });
