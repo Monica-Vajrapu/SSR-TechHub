@@ -1,0 +1,3260 @@
+import crypto from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import QRCode from 'qrcode';
+import {
+  generateSessionId,
+  hashPassword,
+  signToken,
+  verifyPassword,
+  verifyToken,
+  type TokenPayload,
+} from './crypto.ts';
+import { generateNextMembershipCode, getDb, type SyllabusModule } from './db.ts';
+import { MSG, bi } from './messages.ts';
+
+interface AuthenticatedRequest extends Request {
+  auth?: TokenPayload;
+  rawBody?: Buffer;
+}
+
+function getBearerToken(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return null;
+  const token = header.slice(7).trim();
+  return token || null;
+}
+
+function safeTimingEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+const OFFICIAL_ADMIN_EMAIL = 'ssrtechnologiesofficial@gmail.com';
+const otpRateMap = new Map<string, { count: number; lastSentAt: number; windowStart: number }>();
+
+function getEnvAdminConfig(): { email: string; password: string } | null {
+  const email = process.env.ADMIN_EMAIL?.trim() || '';
+  const password = process.env.ADMIN_PASSWORD?.trim() || '';
+  if (email && password) {
+    return { email, password };
+  }
+  return null;
+}
+
+function getSmsGatewayConfig():
+  | { provider: 'fast2sms'; apiKey: string }
+  | { provider: 'twilio'; accountSid: string; authToken: string; fromNumber: string }
+  | null {
+  const fast2smsKey = process.env.FAST2SMS_API_KEY?.trim() || '';
+  if (fast2smsKey) {
+    return { provider: 'fast2sms', apiKey: fast2smsKey };
+  }
+  const sid = process.env.TWILIO_ACCOUNT_SID?.trim() || '';
+  const token = process.env.TWILIO_AUTH_TOKEN?.trim() || '';
+  const from = process.env.TWILIO_FROM_NUMBER?.trim() || '';
+  if (sid && token && from) {
+    return { provider: 'twilio', accountSid: sid, authToken: token, fromNumber: from };
+  }
+  return null;
+}
+
+async function sendAdminOtpSms(phone10: string, otp: string): Promise<boolean> {
+  const sms = getSmsGatewayConfig();
+  if (!sms) return false;
+
+  if (sms.provider === 'fast2sms') {
+    const resp = await fetch('https://www.fast2sms.com/dev/bulkV2', {
+      method: 'POST',
+      headers: {
+        authorization: sms.apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        route: 'otp',
+        variables_values: otp,
+        numbers: phone10,
+      }),
+    });
+    return resp.ok;
+  }
+
+  const authBasic = Buffer.from(`${sms.accountSid}:${sms.authToken}`).toString('base64');
+  const body = new URLSearchParams({
+    To: `+91${phone10}`,
+    From: sms.fromNumber,
+    Body: `SSR Technologies Admin password reset OTP: ${otp}. Valid for 10 minutes. Do not share.`,
+  });
+  const resp = await fetch(
+    `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sms.accountSid)}/Messages.json`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${authBasic}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: body.toString(),
+    }
+  );
+  return resp.ok;
+}
+
+function maskPhone(phone: string | null | undefined): string | null {
+  if (!phone || phone.length < 4) return null;
+  return `******${phone.slice(-4)}`;
+}
+
+function generateRecoveryKey(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const part = (len: number) => {
+    let out = '';
+    for (let i = 0; i < len; i += 1) {
+      out += alphabet[crypto.randomInt(0, alphabet.length)];
+    }
+    return out;
+  };
+  return `SSR-${part(4)}-${part(4)}-${part(4)}`;
+}
+
+function normalizeRecoveryKey(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function normalizePhone(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  return digits;
+}
+
+function isValidPhone(phone: string): boolean {
+  return /^\d{10}$/.test(phone);
+}
+
+function isValidUpiId(vpa: string): boolean {
+  return /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z0-9]{2,64}$/.test(vpa.trim());
+}
+
+function isValidIfsc(ifsc: string): boolean {
+  return /^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc.trim().toUpperCase());
+}
+
+function isValidUtr(utr: string): boolean {
+  return /^[A-Za-z0-9]{10,24}$/.test(utr.trim());
+}
+
+function getRazorpayConfig(): { keyId: string; keySecret: string; webhookSecret: string } | null {
+  const keyId = process.env.RAZORPAY_KEY_ID?.trim() || '';
+  const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
+  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || '';
+  if (keyId && keySecret) {
+    return { keyId, keySecret, webhookSecret };
+  }
+  return null;
+}
+
+interface PaymentSettingsRow {
+  merchant_name: string;
+  merchant_upi_id: string;
+  bank_account_name: string;
+  bank_account_number: string;
+  bank_ifsc: string;
+  bank_name: string;
+  updated_at: string;
+}
+
+function getPaymentSettings(db: DatabaseSync): PaymentSettingsRow {
+  const row = db
+    .prepare(
+      `SELECT merchant_name, merchant_upi_id, bank_account_name, bank_account_number, bank_ifsc, bank_name, updated_at
+       FROM institute_payment_settings WHERE id = 1`
+    )
+    .get() as PaymentSettingsRow | undefined;
+  return {
+    merchant_name:
+      row?.merchant_name?.trim() || process.env.MERCHANT_NAME?.trim() || 'SSR Technologies',
+    merchant_upi_id: row?.merchant_upi_id?.trim() || process.env.MERCHANT_UPI_ID?.trim() || '',
+    bank_account_name:
+      row?.bank_account_name?.trim() ||
+      process.env.BANK_ACCOUNT_NAME?.trim() ||
+      'SSR Technologies',
+    bank_account_number:
+      row?.bank_account_number?.trim() || process.env.BANK_ACCOUNT_NUMBER?.trim() || '',
+    bank_ifsc: (row?.bank_ifsc?.trim() || process.env.BANK_IFSC?.trim() || '').toUpperCase(),
+    bank_name: row?.bank_name?.trim() || process.env.BANK_NAME?.trim() || '',
+    updated_at: row?.updated_at || new Date().toISOString(),
+  };
+}
+
+interface PaymentOrderRow {
+  id: number;
+  order_ref: string;
+  user_id: number;
+  payment_type: 'membership' | 'course_enrollment';
+  course_id: number | null;
+  original_amount: number;
+  discount_amount: number;
+  payable_amount: number;
+  payment_method: 'qr' | 'upi' | 'netbanking' | 'card';
+  provider: 'razorpay_live' | 'direct_upi' | 'bank_transfer';
+  razorpay_order_id: string | null;
+  razorpay_payment_id: string | null;
+  utr_reference: string | null;
+  status: string;
+}
+
+function fulfillVerifiedOrder(
+  db: DatabaseSync,
+  order: PaymentOrderRow,
+  options: {
+    gatewayName: string;
+    gatewayPaymentId: string;
+    adminUserId?: number | null;
+    verificationNote?: string;
+  }
+) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const fresh = db
+      .prepare('SELECT status FROM payment_orders WHERE id = ?')
+      .get(order.id) as { status: string } | undefined;
+
+    if (!fresh) {
+      db.exec('ROLLBACK');
+      throw new Error('ORDER_MISSING');
+    }
+    if (fresh.status === 'paid') {
+      db.exec('COMMIT');
+      return { alreadyPaid: true, enrollment: null, membership: null };
+    }
+
+    db.prepare(
+      `UPDATE payment_orders
+       SET status = 'paid',
+           razorpay_payment_id = COALESCE(razorpay_payment_id, ?),
+           verified_by_admin_id = ?,
+           verification_note = ?,
+           verified_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      options.gatewayPaymentId,
+      options.adminUserId ?? null,
+      options.verificationNote ?? '',
+      order.id
+    );
+
+    if (order.payment_type === 'course_enrollment' && order.course_id) {
+      const course = db
+        .prepare('SELECT id, slug, name, syllabus_json FROM courses WHERE id = ?')
+        .get(order.course_id) as
+        | { id: number; slug: string; name: string; syllabus_json: string }
+        | undefined;
+      if (!course) {
+        db.exec('ROLLBACK');
+        throw new Error('COURSE_MISSING');
+      }
+
+      const existingEnr = db
+        .prepare('SELECT id FROM enrollments WHERE user_id = ? AND course_id = ?')
+        .get(order.user_id, order.course_id) as { id: number } | undefined;
+
+      let enrollmentId: number;
+      if (existingEnr) {
+        enrollmentId = existingEnr.id;
+      } else {
+        const ins = db
+          .prepare(
+            `INSERT INTO enrollments (user_id, course_id, original_fee, discount_amount, paid_fee, progress_pct, completed_modules_json)
+             VALUES (?, ?, ?, ?, ?, 0, '[]')`
+          )
+          .run(
+            order.user_id,
+            order.course_id,
+            order.original_amount,
+            order.discount_amount,
+            order.payable_amount
+          );
+        enrollmentId = Number(ins.lastInsertRowid);
+      }
+
+      db.prepare(
+        `INSERT INTO payments (user_id, payment_type, reference_id, amount, discount_applied, gateway, gateway_payment_id, status)
+         VALUES (?, 'course_enrollment', ?, ?, ?, ?, ?, 'paid')`
+      ).run(
+        order.user_id,
+        enrollmentId,
+        order.payable_amount,
+        order.discount_amount,
+        options.gatewayName,
+        options.gatewayPaymentId
+      );
+
+      db.exec('COMMIT');
+      return {
+        alreadyPaid: false,
+        enrollment: {
+          id: enrollmentId,
+          courseId: course.id,
+          courseSlug: course.slug,
+          courseName: course.name,
+          originalFee: order.original_amount,
+          discountAmount: order.discount_amount,
+          paidFee: order.payable_amount,
+          progressPct: 0,
+        },
+        syllabus: parseSyllabus(course.syllabus_json),
+        membership: null,
+      };
+    }
+
+    // Membership fulfillment (₹500)
+    const existingMem = db
+      .prepare('SELECT id, membership_code, status, remaining_hours FROM memberships WHERE user_id = ?')
+      .get(order.user_id) as
+      | { id: number; membership_code: string; status: string; remaining_hours: number }
+      | undefined;
+
+    let membershipId: number;
+    if (existingMem) {
+      membershipId = existingMem.id;
+      db.prepare(
+        `UPDATE memberships
+         SET status = 'active', total_hours = 30, remaining_hours = 30,
+             issued_at = datetime('now'), expires_at = datetime('now', '+1 year')
+         WHERE id = ?`
+      ).run(membershipId);
+      db.prepare(
+        `INSERT INTO membership_hours_log (membership_id, changed_by_user_id, delta_hours, previous_hours, new_hours, reason)
+         VALUES (?, ?, ?, ?, 30, ?)`
+      ).run(
+        membershipId,
+        options.adminUserId ?? null,
+        30 - existingMem.remaining_hours,
+        existingMem.remaining_hours,
+        `Computer Lab Membership renewed via ${order.payment_method.toUpperCase()} (${options.gatewayPaymentId})`
+      );
+    } else {
+      const code = generateNextMembershipCode(db);
+      const ins = db
+        .prepare(
+          `INSERT INTO memberships (user_id, membership_code, status, total_hours, remaining_hours, issued_at, expires_at)
+           VALUES (?, ?, 'active', 30, 30, datetime('now'), datetime('now', '+1 year'))`
+        )
+        .run(order.user_id, code);
+      membershipId = Number(ins.lastInsertRowid);
+      db.prepare(
+        `INSERT INTO membership_hours_log (membership_id, changed_by_user_id, delta_hours, previous_hours, new_hours, reason)
+         VALUES (?, ?, 30, 0, 30, ?)`
+      ).run(
+        membershipId,
+        options.adminUserId ?? null,
+        `Computer Lab Membership activated via ${order.payment_method.toUpperCase()} (${options.gatewayPaymentId})`
+      );
+    }
+
+    db.prepare(
+      `INSERT INTO payments (user_id, payment_type, reference_id, amount, discount_applied, gateway, gateway_payment_id, status)
+       VALUES (?, 'membership', ?, ?, 0, ?, ?, 'paid')`
+    ).run(
+      order.user_id,
+      membershipId,
+      order.payable_amount,
+      options.gatewayName,
+      options.gatewayPaymentId
+    );
+
+    const createdMem = db
+      .prepare(
+        `SELECT id, membership_code, status, total_hours, remaining_hours, issued_at, expires_at
+         FROM memberships WHERE id = ?`
+      )
+      .get(membershipId) as {
+      id: number;
+      membership_code: string;
+      status: string;
+      total_hours: number;
+      remaining_hours: number;
+      issued_at: string;
+      expires_at: string;
+    };
+
+    db.exec('COMMIT');
+    return {
+      alreadyPaid: false,
+      enrollment: null,
+      membership: {
+        id: createdMem.id,
+        membershipCode: createdMem.membership_code,
+        status: createdMem.status,
+        totalHours: createdMem.total_hours,
+        remainingHours: createdMem.remaining_hours,
+        issuedAt: createdMem.issued_at,
+        expiresAt: createdMem.expires_at,
+      },
+    };
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+function slugify(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\+\+/g, 'pp')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function parseSyllabus(raw: string): SyllabusModule[] {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseCompletedModules(raw: string): number[] {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((n) => typeof n === 'number') : [];
+  } catch {
+    return [];
+  }
+}
+
+function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const token = getBearerToken(req);
+  if (!token) {
+    res.status(401).json({ error: MSG.UNAUTHORIZED });
+    return;
+  }
+  const payload = verifyToken(token);
+  if (!payload) {
+    res.status(401).json({ error: MSG.SESSION_EXPIRED });
+    return;
+  }
+
+  const db = getDb();
+  const user = db
+    .prepare('SELECT id, role FROM users WHERE id = ?')
+    .get(payload.userId) as { id: number; role: string } | undefined;
+
+  if (!user || user.role !== payload.role) {
+    res.status(401).json({ error: MSG.SESSION_EXPIRED });
+    return;
+  }
+
+  if (payload.role === 'student' && payload.sessionId) {
+    const session = db
+      .prepare('SELECT is_active FROM student_sessions WHERE token_id = ? AND user_id = ?')
+      .get(payload.sessionId, payload.userId) as { is_active: number } | undefined;
+    if (!session || session.is_active !== 1) {
+      res.status(401).json({ error: MSG.SESSION_EXPIRED });
+      return;
+    }
+  }
+
+  req.auth = payload;
+  next();
+}
+
+function requireStudent(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  requireAuth(req, res, () => {
+    if (req.auth?.role !== 'student') {
+      res.status(403).json({ error: MSG.FORBIDDEN_STUDENT });
+      return;
+    }
+    next();
+  });
+}
+
+function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  requireAuth(req, res, () => {
+    if (req.auth?.role !== 'admin') {
+      res.status(403).json({ error: MSG.FORBIDDEN_ADMIN });
+      return;
+    }
+    next();
+  });
+}
+
+function resolveOptionalAuth(req: Request): TokenPayload | null {
+  const token = getBearerToken(req);
+  if (!token) return null;
+  const payload = verifyToken(token);
+  if (!payload) return null;
+
+  const db = getDb();
+  const user = db
+    .prepare('SELECT id, role FROM users WHERE id = ?')
+    .get(payload.userId) as { id: number; role: string } | undefined;
+
+  if (!user || user.role !== payload.role) {
+    return null;
+  }
+
+  if (payload.role === 'student' && payload.sessionId) {
+    const session = db
+      .prepare('SELECT is_active FROM student_sessions WHERE token_id = ? AND user_id = ?')
+      .get(payload.sessionId, payload.userId) as { is_active: number } | undefined;
+    if (!session || session.is_active !== 1) {
+      return null;
+    }
+  }
+
+  return payload;
+}
+
+function summarizeSyllabus(syllabus: SyllabusModule[]) {
+  const chapterPreviews = syllabus.map((ch) => ({
+    title: ch.title,
+    hours: ch.hours,
+    topicCount: Array.isArray(ch.topics) ? ch.topics.length : 0,
+  }));
+  const totalChapters = chapterPreviews.length;
+  const totalTopics = chapterPreviews.reduce((sum, ch) => sum + ch.topicCount, 0);
+  return { chapterPreviews, totalChapters, totalTopics };
+}
+
+export function createApp(): express.Express {
+  const app = express();
+  app.set('trust proxy', true);
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as AuthenticatedRequest).rawBody = buf;
+      },
+    })
+  );
+
+  // Ensure DB is initialized on boot
+  getDb();
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'SSR Technologies API' });
+  });
+
+  // ==========================================
+  // PUBLIC COURSE CATALOG ROUTES
+  // ==========================================
+  app.get('/api/courses', (req, res) => {
+    const db = getDb();
+    const auth = resolveOptionalAuth(req);
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+    const mode = typeof req.query.mode === 'string' ? req.query.mode.trim() : '';
+
+    const conditions: string[] = [];
+    const params: (string | number)[] = [];
+
+    if (search) {
+      conditions.push('(LOWER(name) LIKE ? OR LOWER(description) LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`);
+    }
+    if (mode && mode !== 'All') {
+      if (mode === 'In-person' || mode === 'Online' || mode === 'Both') {
+        conditions.push('mode = ?');
+        params.push(mode);
+      }
+    }
+
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = db
+      .prepare(
+        `SELECT id, slug, name, description, fee, duration, mode, syllabus_json, view_count, created_at
+         FROM courses ${where}
+         ORDER BY id ASC`
+      )
+      .all(...params) as Array<{
+      id: number;
+      slug: string;
+      name: string;
+      description: string;
+      fee: number;
+      duration: string;
+      mode: string;
+      syllabus_json: string;
+      view_count: number;
+      created_at: string;
+    }>;
+
+    const enrolledIds = new Set<number>();
+    if (auth?.role === 'student') {
+      const enrRows = db
+        .prepare('SELECT course_id FROM enrollments WHERE user_id = ?')
+        .all(auth.userId) as Array<{ course_id: number }>;
+      for (const row of enrRows) {
+        enrolledIds.add(row.course_id);
+      }
+    }
+
+    res.json({
+      courses: rows.map((r) => {
+        const parsed = parseSyllabus(r.syllabus_json);
+        const { chapterPreviews, totalChapters, totalTopics } = summarizeSyllabus(parsed);
+        const enrolled = auth?.role === 'admin' ? true : enrolledIds.has(r.id);
+
+        return {
+          id: r.id,
+          slug: r.slug,
+          name: r.name,
+          description: r.description,
+          fee: r.fee,
+          duration: r.duration,
+          mode: r.mode,
+          syllabus: enrolled ? parsed : [],
+          chapterPreviews,
+          totalChapters,
+          totalTopics,
+          enrolled,
+          viewCount: r.view_count,
+          createdAt: r.created_at,
+        };
+      }),
+    });
+  });
+
+  app.get('/api/courses/:slug', (req, res) => {
+    const db = getDb();
+    const auth = resolveOptionalAuth(req);
+    const slug = String(req.params.slug || '').trim();
+    const row = db
+      .prepare(
+        `SELECT id, slug, name, description, fee, duration, mode, syllabus_json, view_count, created_at
+         FROM courses WHERE slug = ?`
+      )
+      .get(slug) as
+      | {
+          id: number;
+          slug: string;
+          name: string;
+          description: string;
+          fee: number;
+          duration: string;
+          mode: string;
+          syllabus_json: string;
+          view_count: number;
+          created_at: string;
+        }
+      | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: MSG.COURSE_NOT_FOUND });
+      return;
+    }
+
+    db.prepare('UPDATE courses SET view_count = view_count + 1 WHERE id = ?').run(row.id);
+
+    const parsed = parseSyllabus(row.syllabus_json);
+    const { chapterPreviews, totalChapters, totalTopics } = summarizeSyllabus(parsed);
+
+    let enrolled = auth?.role === 'admin';
+    let enrollmentData: {
+      id: number;
+      originalFee: number;
+      discountAmount: number;
+      paidFee: number;
+      progressPct: number;
+      completedModules: number[];
+      enrolledAt: string;
+    } | null = null;
+
+    if (auth?.role === 'student') {
+      const enr = db
+        .prepare(
+          `SELECT id, original_fee, discount_amount, paid_fee, progress_pct, completed_modules_json, enrolled_at
+           FROM enrollments WHERE user_id = ? AND course_id = ?`
+        )
+        .get(auth.userId, row.id) as
+        | {
+            id: number;
+            original_fee: number;
+            discount_amount: number;
+            paid_fee: number;
+            progress_pct: number;
+            completed_modules_json: string;
+            enrolled_at: string;
+          }
+        | undefined;
+
+      if (enr) {
+        enrolled = true;
+        enrollmentData = {
+          id: enr.id,
+          originalFee: enr.original_fee,
+          discountAmount: enr.discount_amount,
+          paidFee: enr.paid_fee,
+          progressPct: enr.progress_pct,
+          completedModules: parseCompletedModules(enr.completed_modules_json),
+          enrolledAt: enr.enrolled_at,
+        };
+      }
+    }
+
+    res.json({
+      course: {
+        id: row.id,
+        slug: row.slug,
+        name: row.name,
+        description: row.description,
+        fee: row.fee,
+        duration: row.duration,
+        mode: row.mode,
+        syllabus: enrolled ? parsed : [],
+        chapterPreviews,
+        totalChapters,
+        totalTopics,
+        enrolled,
+        enrollment: enrollmentData,
+        viewCount: row.view_count + 1,
+        createdAt: row.created_at,
+      },
+    });
+  });
+
+  // ==========================================
+  // AUTHENTICATION ROUTES
+  // ==========================================
+  app.post('/api/auth/register', (req, res) => {
+    const db = getDb();
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const phone = typeof req.body?.phone === 'string' ? normalizePhone(req.body.phone) : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (name.length < 2) {
+      res.status(400).json({ error: MSG.NAME_REQUIRED });
+      return;
+    }
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: MSG.EMAIL_INVALID });
+      return;
+    }
+    if (!isValidPhone(phone)) {
+      res.status(400).json({ error: MSG.PHONE_INVALID });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: MSG.PASSWORD_WEAK });
+      return;
+    }
+
+    if (email === OFFICIAL_ADMIN_EMAIL) {
+      res.status(409).json({ error: MSG.DUPLICATE_ACCOUNT });
+      return;
+    }
+
+    const existing = db
+      .prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) OR phone = ?')
+      .get(email, phone) as { id: number } | undefined;
+    if (existing) {
+      res.status(409).json({ error: MSG.DUPLICATE_ACCOUNT });
+      return;
+    }
+
+    const hash = hashPassword(password);
+    db.prepare(
+      `INSERT INTO users (name, email, phone, password_hash, role, student_type)
+       VALUES (?, ?, ?, ?, 'student', 'online')`
+    ).run(name, email, phone, hash);
+
+    res.status(201).json({
+      message: bi(
+        'Account created successfully. Please sign in with your credentials.',
+        'ఖాతా విజయవంతంగా సృష్టించబడింది. దయచేసి మీ వివరాలతో లాగిన్ చేయండి.'
+      ),
+    });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const db = getDb();
+    const identifierRaw =
+      typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!identifierRaw || !password) {
+      res.status(400).json({ error: MSG.INVALID_CREDENTIALS });
+      return;
+    }
+
+    const normalizedPhone = normalizePhone(identifierRaw);
+    const user = db
+      .prepare(
+        `SELECT id, name, email, phone, password_hash, role, student_type, created_at
+         FROM users
+         WHERE role = 'student' AND (LOWER(email) = LOWER(?) OR phone = ?)`
+      )
+      .get(identifierRaw, normalizedPhone) as
+      | {
+          id: number;
+          name: string;
+          email: string | null;
+          phone: string | null;
+          password_hash: string;
+          role: 'student';
+          student_type: 'online' | 'in_person';
+          created_at: string;
+        }
+      | undefined;
+
+    if (!user || !verifyPassword(password, user.password_hash)) {
+      res.status(401).json({ error: MSG.INVALID_CREDENTIALS });
+      return;
+    }
+
+    const sessionId = generateSessionId();
+    const userAgent = String(req.headers['user-agent'] || '').slice(0, 200);
+    const ipAddress = String(req.ip || req.socket.remoteAddress || '').slice(0, 64);
+
+    db.prepare(
+      `INSERT INTO student_sessions (user_id, token_id, user_agent, ip_address, is_active)
+       VALUES (?, ?, ?, ?, 1)`
+    ).run(user.id, sessionId, userAgent, ipAddress);
+
+    const token = signToken({ userId: user.id, role: 'student', sessionId });
+
+    const membership = db
+      .prepare(
+        `SELECT id, membership_code, status, total_hours, remaining_hours, issued_at, expires_at
+         FROM memberships
+         WHERE user_id = ? AND status = 'active' AND datetime(expires_at) > datetime('now')`
+      )
+      .get(user.id) as
+      | {
+          id: number;
+          membership_code: string;
+          status: string;
+          total_hours: number;
+          remaining_hours: number;
+          issued_at: string;
+          expires_at: string;
+        }
+      | undefined;
+
+    res.json({
+      token,
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        role: user.role,
+        studentType: user.student_type,
+        createdAt: user.created_at,
+      },
+      hasActiveMembership: Boolean(membership),
+      membership: membership
+        ? {
+            id: membership.id,
+            membershipCode: membership.membership_code,
+            status: membership.status,
+            totalHours: membership.total_hours,
+            remainingHours: membership.remaining_hours,
+            issuedAt: membership.issued_at,
+            expiresAt: membership.expires_at,
+          }
+        : null,
+    });
+  });
+
+  app.get('/api/auth/admin-status', (_req, res) => {
+    const envAdmin = getEnvAdminConfig();
+    const smsConfigured = Boolean(getSmsGatewayConfig());
+    if (envAdmin) {
+      res.json({
+        setupRequired: false,
+        envConfigured: true,
+        officialAdminEmail: envAdmin.email.toLowerCase(),
+        smsConfigured,
+        hasRecoveryKey: false,
+        maskedRecoveryPhone: null,
+      });
+      return;
+    }
+    const db = getDb();
+    const adminRow = db
+      .prepare(
+        `SELECT u.id, arc.recovery_phone, arc.recovery_key_hash
+         FROM users u
+         LEFT JOIN admin_recovery_config arc ON arc.admin_user_id = u.id
+         WHERE u.role = 'admin'
+         LIMIT 1`
+      )
+      .get() as
+      | { id: number; recovery_phone: string | null; recovery_key_hash: string | null }
+      | undefined;
+
+    res.json({
+      setupRequired: !adminRow,
+      envConfigured: false,
+      officialAdminEmail: OFFICIAL_ADMIN_EMAIL,
+      smsConfigured,
+      hasRecoveryKey: Boolean(adminRow?.recovery_key_hash),
+      maskedRecoveryPhone: maskPhone(adminRow?.recovery_phone),
+    });
+  });
+
+  app.post('/api/auth/admin-setup', (req, res) => {
+    const envAdmin = getEnvAdminConfig();
+    if (envAdmin) {
+      res.status(409).json({ error: MSG.ADMIN_ENV_MANAGED });
+      return;
+    }
+
+    const db = getDb();
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const phone = typeof req.body?.phone === 'string' ? normalizePhone(req.body.phone) : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (email !== OFFICIAL_ADMIN_EMAIL) {
+      res.status(403).json({ error: MSG.ADMIN_EMAIL_LOCKED });
+      return;
+    }
+    if (name.length < 2) {
+      res.status(400).json({ error: MSG.NAME_REQUIRED });
+      return;
+    }
+    if (!isValidPhone(phone)) {
+      res.status(400).json({ error: MSG.PHONE_INVALID });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: MSG.PASSWORD_WEAK });
+      return;
+    }
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingAdmin = db
+        .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'")
+        .get() as { cnt: number };
+      if (existingAdmin.cnt > 0) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: MSG.ADMIN_ALREADY_CLAIMED });
+        return;
+      }
+
+      const duplicateEmail = db
+        .prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)')
+        .get(OFFICIAL_ADMIN_EMAIL) as { id: number } | undefined;
+      if (duplicateEmail) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: MSG.DUPLICATE_ACCOUNT });
+        return;
+      }
+
+      const recoveryKey = generateRecoveryKey();
+      const result = db
+        .prepare(
+          `INSERT INTO users (name, email, phone, password_hash, role, student_type)
+           VALUES (?, ?, NULL, ?, 'admin', 'in_person')`
+        )
+        .run(name, OFFICIAL_ADMIN_EMAIL, hashPassword(password));
+
+      const adminId = Number(result.lastInsertRowid);
+      db.prepare(
+        `INSERT INTO admin_recovery_config (admin_user_id, recovery_phone, recovery_key_hash, failed_reset_attempts)
+         VALUES (?, ?, ?, 0)`
+      ).run(adminId, phone, hashPassword(recoveryKey));
+
+      db.exec('COMMIT');
+
+      const token = signToken({ userId: adminId, role: 'admin' });
+
+      res.status(201).json({
+        token,
+        recoveryKey,
+        recoveryPhone: phone,
+        user: {
+          id: adminId,
+          name,
+          email: OFFICIAL_ADMIN_EMAIL,
+          role: 'admin',
+        },
+      });
+    } catch {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      res.status(500).json({ error: MSG.SERVER_ERROR });
+    }
+  });
+
+  app.post('/api/auth/admin-login', (req, res) => {
+    const db = getDb();
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!isValidEmail(email) || !password) {
+      res.status(401).json({ error: MSG.INVALID_CREDENTIALS });
+      return;
+    }
+
+    const envAdmin = getEnvAdminConfig();
+    if (envAdmin) {
+      const emailMatches = safeTimingEqual(email, envAdmin.email.toLowerCase());
+      const passMatches = safeTimingEqual(password, envAdmin.password);
+      if (!emailMatches || !passMatches) {
+        res.status(401).json({ error: MSG.INVALID_CREDENTIALS });
+        return;
+      }
+
+      let adminRow = db
+        .prepare("SELECT id, name, email, role FROM users WHERE LOWER(email) = LOWER(?) AND role = 'admin'")
+        .get(envAdmin.email) as { id: number; name: string; email: string; role: 'admin' } | undefined;
+
+      if (!adminRow) {
+        const resInsert = db
+          .prepare(
+            `INSERT INTO users (name, email, phone, password_hash, role, student_type)
+             VALUES ('Institute Admin', ?, NULL, ?, 'admin', 'in_person')`
+          )
+          .run(envAdmin.email.toLowerCase(), hashPassword(envAdmin.password));
+        adminRow = {
+          id: Number(resInsert.lastInsertRowid),
+          name: 'Institute Admin',
+          email: envAdmin.email.toLowerCase(),
+          role: 'admin',
+        };
+      }
+
+      const token = signToken({ userId: adminRow.id, role: 'admin' });
+      res.json({
+        token,
+        user: adminRow,
+      });
+      return;
+    }
+
+    if (email !== OFFICIAL_ADMIN_EMAIL) {
+      res.status(403).json({ error: MSG.ADMIN_EMAIL_LOCKED });
+      return;
+    }
+
+    const admin = db
+      .prepare(
+        `SELECT id, name, email, password_hash, role
+         FROM users WHERE LOWER(email) = LOWER(?) AND role = 'admin'`
+      )
+      .get(OFFICIAL_ADMIN_EMAIL) as
+      | { id: number; name: string; email: string; password_hash: string; role: 'admin' }
+      | undefined;
+
+    if (!admin || !verifyPassword(password, admin.password_hash)) {
+      res.status(401).json({ error: MSG.INVALID_CREDENTIALS });
+      return;
+    }
+
+    const token = signToken({ userId: admin.id, role: 'admin' });
+    res.json({
+      token,
+      user: {
+        id: admin.id,
+        name: admin.name,
+        email: admin.email,
+        role: 'admin',
+      },
+    });
+  });
+
+  app.post('/api/auth/admin-forgot-request', async (req, res) => {
+    const envAdmin = getEnvAdminConfig();
+    if (envAdmin) {
+      res.status(409).json({ error: MSG.ADMIN_ENV_MANAGED });
+      return;
+    }
+
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const phone = typeof req.body?.phone === 'string' ? normalizePhone(req.body.phone) : '';
+
+    if (email !== OFFICIAL_ADMIN_EMAIL) {
+      res.status(403).json({ error: MSG.ADMIN_EMAIL_LOCKED });
+      return;
+    }
+    if (!isValidPhone(phone)) {
+      res.status(400).json({ error: MSG.PHONE_INVALID });
+      return;
+    }
+
+    const db = getDb();
+    const admin = db
+      .prepare(
+        `SELECT u.id, arc.recovery_phone
+         FROM users u
+         LEFT JOIN admin_recovery_config arc ON arc.admin_user_id = u.id
+         WHERE u.role = 'admin' AND LOWER(u.email) = LOWER(?)
+         LIMIT 1`
+      )
+      .get(OFFICIAL_ADMIN_EMAIL) as
+      | { id: number; recovery_phone: string | null }
+      | undefined;
+
+    if (!admin || !admin.recovery_phone || !safeTimingEqual(phone, admin.recovery_phone)) {
+      res.status(400).json({ error: MSG.ADMIN_PHONE_MISMATCH });
+      return;
+    }
+
+    const rateKey = `admin_otp:${req.ip || 'local'}`;
+    const now = Date.now();
+    const entry = otpRateMap.get(rateKey);
+    if (entry && now - entry.lastSentAt < 30_000) {
+      res.status(429).json({ error: MSG.OTP_RATE_LIMITED });
+      return;
+    }
+    if (entry && now - entry.windowStart < 15 * 60_000 && entry.count >= 5) {
+      res.status(429).json({ error: MSG.OTP_RATE_LIMITED });
+      return;
+    }
+
+    if (!getSmsGatewayConfig()) {
+      res.status(503).json({ error: MSG.SMS_GATEWAY_NOT_CONFIGURED });
+      return;
+    }
+
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = hashPassword(otp);
+
+    db.prepare(
+      `UPDATE admin_password_resets
+       SET used_at = datetime('now')
+       WHERE admin_user_id = ? AND used_at IS NULL`
+    ).run(admin.id);
+
+    db.prepare(
+      `INSERT INTO admin_password_resets (admin_user_id, phone, otp_hash, expires_at)
+       VALUES (?, ?, ?, datetime('now', '+10 minutes'))`
+    ).run(admin.id, phone, otpHash);
+
+    try {
+      const sent = await sendAdminOtpSms(phone, otp);
+      if (!sent) {
+        res.status(502).json({ error: MSG.SERVER_ERROR });
+        return;
+      }
+    } catch {
+      res.status(502).json({ error: MSG.SERVER_ERROR });
+      return;
+    }
+
+    if (!entry || now - entry.windowStart >= 15 * 60_000) {
+      otpRateMap.set(rateKey, { count: 1, lastSentAt: now, windowStart: now });
+    } else {
+      otpRateMap.set(rateKey, {
+        count: entry.count + 1,
+        lastSentAt: now,
+        windowStart: entry.windowStart,
+      });
+    }
+
+    res.json({
+      ok: true,
+      maskedPhone: maskPhone(phone),
+      message: bi(
+        `A 6-digit verification code has been sent to ${maskPhone(phone)}.`,
+        `${maskPhone(phone)} నంబర్‌కు 6 అంకెల OTP పంపబడింది.`
+      ),
+    });
+  });
+
+  app.post('/api/auth/admin-forgot-verify', (req, res) => {
+    const envAdmin = getEnvAdminConfig();
+    if (envAdmin) {
+      res.status(409).json({ error: MSG.ADMIN_ENV_MANAGED });
+      return;
+    }
+
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const phone = typeof req.body?.phone === 'string' ? normalizePhone(req.body.phone) : '';
+    const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (email !== OFFICIAL_ADMIN_EMAIL) {
+      res.status(403).json({ error: MSG.ADMIN_EMAIL_LOCKED });
+      return;
+    }
+    if (!isValidPhone(phone)) {
+      res.status(400).json({ error: MSG.PHONE_INVALID });
+      return;
+    }
+    if (!/^\d{6}$/.test(otp)) {
+      res.status(400).json({ error: MSG.OTP_INVALID_OR_EXPIRED });
+      return;
+    }
+    if (newPassword.length < 6) {
+      res.status(400).json({ error: MSG.PASSWORD_WEAK });
+      return;
+    }
+
+    const db = getDb();
+    const admin = db
+      .prepare(
+        `SELECT u.id, arc.recovery_phone
+         FROM users u
+         LEFT JOIN admin_recovery_config arc ON arc.admin_user_id = u.id
+         WHERE u.role = 'admin' AND LOWER(u.email) = LOWER(?)
+         LIMIT 1`
+      )
+      .get(OFFICIAL_ADMIN_EMAIL) as
+      | { id: number; recovery_phone: string | null }
+      | undefined;
+
+    if (!admin || !admin.recovery_phone || !safeTimingEqual(phone, admin.recovery_phone)) {
+      res.status(400).json({ error: MSG.ADMIN_PHONE_MISMATCH });
+      return;
+    }
+
+    const resetRow = db
+      .prepare(
+        `SELECT id, otp_hash, attempts
+         FROM admin_password_resets
+         WHERE admin_user_id = ?
+           AND phone = ?
+           AND used_at IS NULL
+           AND datetime(expires_at) > datetime('now')
+         ORDER BY id DESC
+         LIMIT 1`
+      )
+      .get(admin.id, phone) as { id: number; otp_hash: string; attempts: number } | undefined;
+
+    if (!resetRow) {
+      res.status(400).json({ error: MSG.OTP_INVALID_OR_EXPIRED });
+      return;
+    }
+    if (resetRow.attempts >= 5) {
+      res.status(429).json({ error: MSG.OTP_TOO_MANY_ATTEMPTS });
+      return;
+    }
+
+    if (!verifyPassword(otp, resetRow.otp_hash)) {
+      db.prepare('UPDATE admin_password_resets SET attempts = attempts + 1 WHERE id = ?').run(
+        resetRow.id
+      );
+      res.status(400).json({ error: MSG.OTP_INVALID_OR_EXPIRED });
+      return;
+    }
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare("UPDATE admin_password_resets SET used_at = datetime('now') WHERE id = ?").run(
+        resetRow.id
+      );
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+        hashPassword(newPassword),
+        admin.id
+      );
+      db.exec('COMMIT');
+
+      res.json({
+        ok: true,
+        message: bi(
+          'Admin password updated successfully. You can now sign in with your new password.',
+          'అడ్మిన్ పాస్‌వర్డ్ విజయవంతంగా మార్చబడింది. ఇప్పుడు కొత్త పాస్‌వర్డ్‌తో లాగిన్ అవ్వండి.'
+        ),
+      });
+    } catch {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      res.status(500).json({ error: MSG.SERVER_ERROR });
+    }
+  });
+
+  app.post('/api/auth/admin-forgot-recovery-reset', (req, res) => {
+    const envAdmin = getEnvAdminConfig();
+    if (envAdmin) {
+      res.status(409).json({ error: MSG.ADMIN_ENV_MANAGED });
+      return;
+    }
+
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const phone = typeof req.body?.phone === 'string' ? normalizePhone(req.body.phone) : '';
+    const recoveryKey =
+      typeof req.body?.recoveryKey === 'string' ? normalizeRecoveryKey(req.body.recoveryKey) : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (email !== OFFICIAL_ADMIN_EMAIL) {
+      res.status(403).json({ error: MSG.ADMIN_EMAIL_LOCKED });
+      return;
+    }
+    if (!isValidPhone(phone)) {
+      res.status(400).json({ error: MSG.PHONE_INVALID });
+      return;
+    }
+    if (recoveryKey.length < 10) {
+      res.status(400).json({ error: MSG.RECOVERY_KEY_INVALID });
+      return;
+    }
+    if (newPassword.length < 6) {
+      res.status(400).json({ error: MSG.PASSWORD_WEAK });
+      return;
+    }
+
+    const rateKey = `admin_rec:${req.ip || 'local'}`;
+    const now = Date.now();
+    const rateEntry = otpRateMap.get(rateKey);
+    if (rateEntry && now - rateEntry.windowStart < 15 * 60_000 && rateEntry.count >= 8) {
+      res.status(429).json({ error: MSG.OTP_RATE_LIMITED });
+      return;
+    }
+
+    const db = getDb();
+    const admin = db
+      .prepare(
+        `SELECT u.id, arc.recovery_phone, arc.recovery_key_hash, arc.failed_reset_attempts
+         FROM users u
+         LEFT JOIN admin_recovery_config arc ON arc.admin_user_id = u.id
+         WHERE u.role = 'admin' AND LOWER(u.email) = LOWER(?)
+         LIMIT 1`
+      )
+      .get(OFFICIAL_ADMIN_EMAIL) as
+      | {
+          id: number;
+          recovery_phone: string | null;
+          recovery_key_hash: string | null;
+          failed_reset_attempts: number;
+        }
+      | undefined;
+
+    if (!admin || !admin.recovery_phone || !admin.recovery_key_hash) {
+      res.status(400).json({ error: MSG.RECOVERY_KEY_INVALID });
+      return;
+    }
+
+    if (
+      !safeTimingEqual(phone, admin.recovery_phone) ||
+      !verifyPassword(recoveryKey, admin.recovery_key_hash)
+    ) {
+      db.prepare(
+        'UPDATE admin_recovery_config SET failed_reset_attempts = failed_reset_attempts + 1 WHERE admin_user_id = ?'
+      ).run(admin.id);
+      if (!rateEntry || now - rateEntry.windowStart >= 15 * 60_000) {
+        otpRateMap.set(rateKey, { count: 1, lastSentAt: now, windowStart: now });
+      } else {
+        otpRateMap.set(rateKey, {
+          count: rateEntry.count + 1,
+          lastSentAt: now,
+          windowStart: rateEntry.windowStart,
+        });
+      }
+      res.status(400).json({ error: MSG.RECOVERY_KEY_INVALID });
+      return;
+    }
+
+    const nextRecoveryKey = generateRecoveryKey();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+        hashPassword(newPassword),
+        admin.id
+      );
+      db.prepare(
+        `UPDATE admin_recovery_config
+         SET recovery_key_hash = ?, failed_reset_attempts = 0, updated_at = datetime('now')
+         WHERE admin_user_id = ?`
+      ).run(hashPassword(nextRecoveryKey), admin.id);
+      db.exec('COMMIT');
+
+      res.json({
+        ok: true,
+        newRecoveryKey: nextRecoveryKey,
+        message: bi(
+          'Admin password reset successfully! Save your new Mobile Recovery Key shown below.',
+          'అడ్మిన్ పాస్‌వర్డ్ విజయవంతంగా మార్చబడింది! క్రింద ఉన్న కొత్త రికవరీ కీని సేవ్ చేసుకోండి.'
+        ),
+      });
+    } catch {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      res.status(500).json({ error: MSG.SERVER_ERROR });
+    }
+  });
+
+  app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    if (req.auth?.role === 'student' && req.auth.sessionId) {
+      db.prepare(
+        `UPDATE student_sessions
+         SET is_active = 0, logged_out_at = datetime('now')
+         WHERE token_id = ? AND user_id = ?`
+      ).run(req.auth.sessionId, req.auth.userId);
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/heartbeat', requireStudent, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    if (req.auth?.sessionId) {
+      db.prepare(
+        `UPDATE student_sessions
+         SET last_heartbeat_at = datetime('now')
+         WHERE token_id = ? AND user_id = ? AND is_active = 1`
+      ).run(req.auth.sessionId, req.auth.userId);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const user = db
+      .prepare(
+        `SELECT id, name, email, phone, role, student_type, created_at
+         FROM users WHERE id = ?`
+      )
+      .get(req.auth!.userId) as
+      | {
+          id: number;
+          name: string;
+          email: string | null;
+          phone: string | null;
+          role: 'student' | 'admin';
+          student_type: 'online' | 'in_person';
+          created_at: string;
+        }
+      | undefined;
+
+    if (!user) {
+      res.status(401).json({ error: MSG.SESSION_EXPIRED });
+      return;
+    }
+
+    let membership = null;
+    if (user.role === 'student') {
+      const memRow = db
+        .prepare(
+          `SELECT id, membership_code, status, total_hours, remaining_hours, issued_at, expires_at
+           FROM memberships WHERE user_id = ?`
+        )
+        .get(user.id) as
+        | {
+            id: number;
+            membership_code: string;
+            status: string;
+            total_hours: number;
+            remaining_hours: number;
+            issued_at: string;
+            expires_at: string;
+          }
+        | undefined;
+      if (memRow) {
+        membership = {
+          id: memRow.id,
+          membershipCode: memRow.membership_code,
+          status: memRow.status,
+          totalHours: memRow.total_hours,
+          remainingHours: memRow.remaining_hours,
+          issuedAt: memRow.issued_at,
+          expiresAt: memRow.expires_at,
+        };
+      }
+    }
+
+    res.json({
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        role: user.role,
+        studentType: user.student_type,
+        createdAt: user.created_at,
+      },
+      membership,
+    });
+  });
+
+  // ==========================================
+  // STUDENT ROUTES
+  // ==========================================
+  app.get('/api/student/dashboard', requireStudent, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const userId = req.auth!.userId;
+
+    const student = db
+      .prepare('SELECT id, name, email, phone, student_type, created_at FROM users WHERE id = ?')
+      .get(userId) as {
+      id: number;
+      name: string;
+      email: string | null;
+      phone: string | null;
+      student_type: string;
+      created_at: string;
+    };
+
+    const enrollments = db
+      .prepare(
+        `SELECT e.id, e.course_id, e.original_fee, e.discount_amount, e.paid_fee, e.progress_pct,
+                e.completed_modules_json, e.enrolled_at,
+                c.slug, c.name AS course_name, c.duration, c.mode, c.syllabus_json
+         FROM enrollments e
+         JOIN courses c ON c.id = e.course_id
+         WHERE e.user_id = ?
+         ORDER BY e.enrolled_at DESC`
+      )
+      .all(userId) as Array<{
+      id: number;
+      course_id: number;
+      original_fee: number;
+      discount_amount: number;
+      paid_fee: number;
+      progress_pct: number;
+      completed_modules_json: string;
+      enrolled_at: string;
+      slug: string;
+      course_name: string;
+      duration: string;
+      mode: string;
+      syllabus_json: string;
+    }>;
+
+    const membership = db
+      .prepare(
+        `SELECT id, membership_code, status, total_hours, remaining_hours, issued_at, expires_at
+         FROM memberships WHERE user_id = ?`
+      )
+      .get(userId) as
+      | {
+          id: number;
+          membership_code: string;
+          status: string;
+          total_hours: number;
+          remaining_hours: number;
+          issued_at: string;
+          expires_at: string;
+        }
+      | undefined;
+
+    const hoursLog = membership
+      ? (db
+          .prepare(
+            `SELECT l.id, l.delta_hours, l.previous_hours, l.new_hours, l.reason, l.created_at,
+                    u.name AS changed_by_name
+             FROM membership_hours_log l
+             LEFT JOIN users u ON u.id = l.changed_by_user_id
+             WHERE l.membership_id = ?
+             ORDER BY l.created_at DESC, l.id DESC`
+          )
+          .all(membership.id) as Array<{
+          id: number;
+          delta_hours: number;
+          previous_hours: number;
+          new_hours: number;
+          reason: string;
+          created_at: string;
+          changed_by_name: string | null;
+        }>)
+      : [];
+
+    const payments = db
+      .prepare(
+        `SELECT id, payment_type, reference_id, amount, discount_applied, gateway, gateway_payment_id, status, created_at
+         FROM payments WHERE user_id = ?
+         ORDER BY created_at DESC, id DESC`
+      )
+      .all(userId) as Array<{
+      id: number;
+      payment_type: string;
+      reference_id: number | null;
+      amount: number;
+      discount_applied: number;
+      gateway: string;
+      gateway_payment_id: string;
+      status: string;
+      created_at: string;
+    }>;
+
+    res.json({
+      student: {
+        id: student.id,
+        name: student.name,
+        email: student.email,
+        phone: student.phone,
+        studentType: student.student_type,
+        createdAt: student.created_at,
+      },
+      enrollments: enrollments.map((e) => ({
+        id: e.id,
+        courseId: e.course_id,
+        courseSlug: e.slug,
+        courseName: e.course_name,
+        duration: e.duration,
+        mode: e.mode,
+        originalFee: e.original_fee,
+        discountAmount: e.discount_amount,
+        paidFee: e.paid_fee,
+        progressPct: e.progress_pct,
+        completedModules: parseCompletedModules(e.completed_modules_json),
+        syllabus: parseSyllabus(e.syllabus_json),
+        enrolledAt: e.enrolled_at,
+      })),
+      membership: membership
+        ? {
+            id: membership.id,
+            membershipCode: membership.membership_code,
+            status: membership.status,
+            totalHours: membership.total_hours,
+            remainingHours: membership.remaining_hours,
+            issuedAt: membership.issued_at,
+            expiresAt: membership.expires_at,
+          }
+        : null,
+      hoursLog: hoursLog.map((h) => ({
+        id: h.id,
+        deltaHours: h.delta_hours,
+        previousHours: h.previous_hours,
+        newHours: h.new_hours,
+        reason: h.reason,
+        changedByName: h.changed_by_name || 'System',
+        createdAt: h.created_at,
+      })),
+      payments: payments.map((p) => ({
+        id: p.id,
+        paymentType: p.payment_type,
+        referenceId: p.reference_id,
+        amount: p.amount,
+        discountApplied: p.discount_applied,
+        gateway: p.gateway,
+        gatewayPaymentId: p.gateway_payment_id,
+        status: p.status,
+        createdAt: p.created_at,
+      })),
+    });
+  });
+
+  // ==========================================
+  // REAL PAYMENT GATEWAY & VERIFICATION ROUTES
+  // ==========================================
+  app.get('/api/payments/gateway-config', (_req, res) => {
+    const db = getDb();
+    const rzp = getRazorpayConfig();
+    const settings = getPaymentSettings(db);
+
+    res.json({
+      razorpayLive: Boolean(rzp),
+      razorpayKeyId: rzp ? rzp.keyId : null,
+      merchantName: settings.merchant_name || 'SSR Technologies',
+      merchantUpiId: settings.merchant_upi_id || '',
+      bankAccountName: settings.bank_account_name || 'SSR Technologies',
+      bankAccountNumber: settings.bank_account_number || '',
+      bankIfsc: settings.bank_ifsc || '',
+      bankName: settings.bank_name || '',
+      directUpiConfigured: isValidUpiId(settings.merchant_upi_id),
+      bankTransferConfigured: Boolean(
+        settings.bank_account_number.trim() && isValidIfsc(settings.bank_ifsc)
+      ),
+    });
+  });
+
+  app.get('/api/student/payment-orders', requireStudent, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const rows = db
+      .prepare(
+        `SELECT po.id, po.order_ref, po.payment_type, po.course_id, c.slug AS course_slug, c.name AS course_name,
+                po.original_amount, po.discount_amount, po.payable_amount,
+                po.payment_method, po.provider, po.razorpay_order_id, po.razorpay_payment_id,
+                po.utr_reference, po.status, po.verification_note, po.created_at, po.verified_at
+         FROM payment_orders po
+         LEFT JOIN courses c ON c.id = po.course_id
+         WHERE po.user_id = ?
+         ORDER BY po.created_at DESC, po.id DESC
+         LIMIT 50`
+      )
+      .all(req.auth!.userId) as Array<{
+      id: number;
+      order_ref: string;
+      payment_type: string;
+      course_id: number | null;
+      course_slug: string | null;
+      course_name: string | null;
+      original_amount: number;
+      discount_amount: number;
+      payable_amount: number;
+      payment_method: string;
+      provider: string;
+      razorpay_order_id: string | null;
+      razorpay_payment_id: string | null;
+      utr_reference: string | null;
+      status: string;
+      verification_note: string;
+      created_at: string;
+      verified_at: string | null;
+    }>;
+
+    res.json({
+      orders: rows.map((r) => ({
+        id: r.id,
+        orderRef: r.order_ref,
+        paymentType: r.payment_type,
+        courseId: r.course_id,
+        courseSlug: r.course_slug,
+        courseName: r.course_name,
+        originalAmount: r.original_amount,
+        discountAmount: r.discount_amount,
+        payableAmount: r.payable_amount,
+        paymentMethod: r.payment_method,
+        provider: r.provider,
+        razorpayOrderId: r.razorpay_order_id,
+        razorpayPaymentId: r.razorpay_payment_id,
+        utrReference: r.utr_reference,
+        status: r.status,
+        verificationNote: r.verification_note,
+        createdAt: r.created_at,
+        verifiedAt: r.verified_at,
+      })),
+    });
+  });
+
+  app.post('/api/payments/orders', requireStudent, async (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const userId = req.auth!.userId;
+    const paymentType = req.body?.paymentType;
+    const rawMethod =
+      typeof req.body?.paymentMethod === 'string' ? req.body.paymentMethod.trim().toLowerCase() : '';
+    const paymentMethod =
+      rawMethod === 'qr' || rawMethod === 'upi' || rawMethod === 'netbanking' || rawMethod === 'card'
+        ? rawMethod
+        : null;
+
+    if ((paymentType !== 'course_enrollment' && paymentType !== 'membership') || !paymentMethod) {
+      res.status(400).json({ error: MSG.INVALID_INPUT });
+      return;
+    }
+
+    let originalAmount = 500;
+    let discountAmount = 0;
+    let payableAmount = 500;
+    let courseId: number | null = null;
+    let itemTitle = 'Computer Lab Membership (1 Year)';
+
+    if (paymentType === 'course_enrollment') {
+      const cid = Number(req.body?.courseId);
+      if (!Number.isInteger(cid) || cid <= 0) {
+        res.status(400).json({ error: MSG.COURSE_NOT_FOUND });
+        return;
+      }
+      const course = db
+        .prepare('SELECT id, name, fee FROM courses WHERE id = ?')
+        .get(cid) as { id: number; name: string; fee: number } | undefined;
+      if (!course) {
+        res.status(404).json({ error: MSG.COURSE_NOT_FOUND });
+        return;
+      }
+      const alreadyEnrolled = db
+        .prepare('SELECT id FROM enrollments WHERE user_id = ? AND course_id = ?')
+        .get(userId, cid) as { id: number } | undefined;
+      if (alreadyEnrolled) {
+        res.status(409).json({ error: MSG.ALREADY_ENROLLED });
+        return;
+      }
+      const activeMembership = db
+        .prepare(
+          `SELECT id FROM memberships
+           WHERE user_id = ? AND status = 'active' AND datetime(expires_at) > datetime('now')`
+        )
+        .get(userId) as { id: number } | undefined;
+
+      courseId = course.id;
+      itemTitle = course.name;
+      originalAmount = course.fee;
+      discountAmount = activeMembership ? Math.round(course.fee * 0.1) : 0;
+      payableAmount = originalAmount - discountAmount;
+    } else {
+      const existingMem = db
+        .prepare('SELECT id, status FROM memberships WHERE user_id = ?')
+        .get(userId) as { id: number; status: string } | undefined;
+      if (existingMem && existingMem.status === 'active') {
+        res.status(409).json({ error: MSG.MEMBERSHIP_ALREADY_ACTIVE });
+        return;
+      }
+    }
+
+    const rzp = getRazorpayConfig();
+    const orderRef = `SSR${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+    if (rzp) {
+      try {
+        const authBasic = Buffer.from(`${rzp.keyId}:${rzp.keySecret}`).toString('base64');
+        const rzpResp = await fetch('https://api.razorpay.com/v1/orders', {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${authBasic}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            amount: payableAmount * 100,
+            currency: 'INR',
+            receipt: orderRef,
+            payment_capture: 1,
+            notes: {
+              userId: String(userId),
+              paymentType,
+              courseId: courseId ? String(courseId) : '',
+              preferredMethod: paymentMethod,
+            },
+          }),
+        });
+
+        if (!rzpResp.ok) {
+          res.status(502).json({ error: MSG.SERVER_ERROR });
+          return;
+        }
+        const rzpOrder = (await rzpResp.json()) as { id: string; amount: number; currency: string };
+
+        db.prepare(
+          `INSERT INTO payment_orders
+             (order_ref, user_id, payment_type, course_id, original_amount, discount_amount, payable_amount,
+              payment_method, provider, razorpay_order_id, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'razorpay_live', ?, 'created')`
+        ).run(
+          orderRef,
+          userId,
+          paymentType,
+          courseId,
+          originalAmount,
+          discountAmount,
+          payableAmount,
+          paymentMethod,
+          rzpOrder.id
+        );
+
+        res.status(201).json({
+          mode: 'razorpay_live',
+          orderRef,
+          razorpayOrderId: rzpOrder.id,
+          razorpayKeyId: rzp.keyId,
+          amountPaise: rzpOrder.amount,
+          currency: rzpOrder.currency || 'INR',
+          originalAmount,
+          discountAmount,
+          payableAmount,
+          itemTitle,
+          paymentMethod,
+        });
+      } catch {
+        res.status(502).json({ error: MSG.SERVER_ERROR });
+      }
+      return;
+    }
+
+    // Without live Razorpay credentials:
+    // - Card payments cannot be tokenized or transferred securely -> require live Razorpay keys
+    if (paymentMethod === 'card') {
+      res.status(400).json({ error: MSG.CARD_REQUIRES_LIVE_GATEWAY });
+      return;
+    }
+
+    const settings = getPaymentSettings(db);
+
+    if (paymentMethod === 'qr' || paymentMethod === 'upi') {
+      if (!isValidUpiId(settings.merchant_upi_id)) {
+        res.status(400).json({ error: MSG.PAYMENT_MERCHANT_NOT_CONFIGURED });
+        return;
+      }
+
+      const payeeName = (settings.merchant_name.trim() || 'SSR Technologies')
+        .replace(/[^a-zA-Z0-9 .\-]/g, '')
+        .slice(0, 40);
+      const txnNote = `SSR ${orderRef} ${itemTitle}`
+        .replace(/[^a-zA-Z0-9 .\-]/g, '')
+        .slice(0, 50);
+      const upiIntentUrl =
+        `upi://pay?pa=${encodeURIComponent(settings.merchant_upi_id.trim())}` +
+        `&pn=${encodeURIComponent(payeeName || 'SSR Technologies')}` +
+        `&tn=${encodeURIComponent(txnNote)}` +
+        `&am=${encodeURIComponent(payableAmount.toFixed(2))}` +
+        `&cu=INR`;
+      const qrDataUrl = await QRCode.toDataURL(upiIntentUrl, {
+        width: 280,
+        margin: 2,
+        color: { dark: '#0f172a', light: '#ffffff' },
+      });
+
+      db.prepare(
+        `INSERT INTO payment_orders
+           (order_ref, user_id, payment_type, course_id, original_amount, discount_amount, payable_amount,
+            payment_method, provider, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'direct_upi', 'created')`
+      ).run(
+        orderRef,
+        userId,
+        paymentType,
+        courseId,
+        originalAmount,
+        discountAmount,
+        payableAmount,
+        paymentMethod
+      );
+
+      res.status(201).json({
+        mode: 'direct_upi',
+        orderRef,
+        upiIntentUrl,
+        qrDataUrl,
+        merchantUpiId: settings.merchant_upi_id.trim(),
+        merchantName: settings.merchant_name.trim() || 'SSR Technologies',
+        originalAmount,
+        discountAmount,
+        payableAmount,
+        itemTitle,
+        paymentMethod,
+      });
+      return;
+    }
+
+    // NetBanking / IMPS / NEFT bank-to-bank transfer
+    if (!settings.bank_account_number.trim() || !isValidIfsc(settings.bank_ifsc)) {
+      res.status(400).json({ error: MSG.PAYMENT_MERCHANT_NOT_CONFIGURED });
+      return;
+    }
+
+    db.prepare(
+      `INSERT INTO payment_orders
+         (order_ref, user_id, payment_type, course_id, original_amount, discount_amount, payable_amount,
+          payment_method, provider, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'netbanking', 'bank_transfer', 'created')`
+    ).run(orderRef, userId, paymentType, courseId, originalAmount, discountAmount, payableAmount);
+
+    res.status(201).json({
+      mode: 'bank_transfer',
+      orderRef,
+      bankDetails: {
+        accountName: settings.bank_account_name.trim() || 'SSR Technologies',
+        accountNumber: settings.bank_account_number.trim(),
+        ifsc: settings.bank_ifsc.trim().toUpperCase(),
+        bankName: settings.bank_name.trim(),
+      },
+      originalAmount,
+      discountAmount,
+      payableAmount,
+      itemTitle,
+      paymentMethod: 'netbanking',
+    });
+  });
+
+  app.post('/api/payments/razorpay/verify', requireStudent, async (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const rzp = getRazorpayConfig();
+    if (!rzp) {
+      res.status(400).json({ error: MSG.CARD_REQUIRES_LIVE_GATEWAY });
+      return;
+    }
+
+    const orderRef = typeof req.body?.orderRef === 'string' ? req.body.orderRef.trim() : '';
+    const rzpOrderId =
+      typeof req.body?.razorpay_order_id === 'string' ? req.body.razorpay_order_id.trim() : '';
+    const rzpPaymentId =
+      typeof req.body?.razorpay_payment_id === 'string' ? req.body.razorpay_payment_id.trim() : '';
+    const rzpSignature =
+      typeof req.body?.razorpay_signature === 'string' ? req.body.razorpay_signature.trim() : '';
+
+    if (!orderRef || !rzpOrderId || !rzpPaymentId || !rzpSignature) {
+      res.status(400).json({ error: MSG.PAYMENT_SIGNATURE_INVALID });
+      return;
+    }
+
+    const order = db
+      .prepare(
+        `SELECT id, order_ref, user_id, payment_type, course_id, original_amount, discount_amount,
+                payable_amount, payment_method, provider, razorpay_order_id, razorpay_payment_id, utr_reference, status
+         FROM payment_orders
+         WHERE order_ref = ? AND user_id = ? AND provider = 'razorpay_live'`
+      )
+      .get(orderRef, req.auth!.userId) as PaymentOrderRow | undefined;
+
+    if (!order || order.razorpay_order_id !== rzpOrderId) {
+      res.status(404).json({ error: MSG.ORDER_NOT_FOUND });
+      return;
+    }
+
+    const expectedSig = crypto
+      .createHmac('sha256', rzp.keySecret)
+      .update(`${rzpOrderId}|${rzpPaymentId}`)
+      .digest('hex');
+
+    if (!safeTimingEqual(expectedSig, rzpSignature)) {
+      res.status(400).json({ error: MSG.PAYMENT_SIGNATURE_INVALID });
+      return;
+    }
+
+    // Verify directly with Razorpay Payments API that real funds were captured/authorized for exact amount
+    try {
+      const authBasic = Buffer.from(`${rzp.keyId}:${rzp.keySecret}`).toString('base64');
+      const rzpPayResp = await fetch(
+        `https://api.razorpay.com/v1/payments/${encodeURIComponent(rzpPaymentId)}`,
+        {
+          headers: { Authorization: `Basic ${authBasic}` },
+        }
+      );
+      if (!rzpPayResp.ok) {
+        res.status(400).json({ error: MSG.PAYMENT_NOT_CAPTURED });
+        return;
+      }
+      const payInfo = (await rzpPayResp.json()) as {
+        id: string;
+        order_id: string;
+        amount: number;
+        status: string;
+      };
+      if (
+        payInfo.order_id !== rzpOrderId ||
+        payInfo.amount !== order.payable_amount * 100 ||
+        (payInfo.status !== 'captured' && payInfo.status !== 'authorized')
+      ) {
+        res.status(400).json({ error: MSG.PAYMENT_NOT_CAPTURED });
+        return;
+      }
+
+      let finalStatus = payInfo.status;
+      if (payInfo.status === 'authorized') {
+        const capResp = await fetch(
+          `https://api.razorpay.com/v1/payments/${encodeURIComponent(rzpPaymentId)}/capture`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Basic ${authBasic}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              amount: order.payable_amount * 100,
+              currency: 'INR',
+            }),
+          }
+        );
+        if (!capResp.ok) {
+          res.status(400).json({ error: MSG.PAYMENT_NOT_CAPTURED });
+          return;
+        }
+        const capData = (await capResp.json()) as { status?: string };
+        if (capData.status !== 'captured') {
+          res.status(400).json({ error: MSG.PAYMENT_NOT_CAPTURED });
+          return;
+        }
+        finalStatus = 'captured';
+      }
+
+      const result = fulfillVerifiedOrder(db, order, {
+        gatewayName: 'razorpay_live',
+        gatewayPaymentId: rzpPaymentId,
+        verificationNote: `Verified Razorpay ${finalStatus} (${rzpPaymentId})`,
+      });
+
+      res.json({
+        ok: true,
+        paymentId: rzpPaymentId,
+        ...result,
+      });
+    } catch {
+      res.status(502).json({ error: MSG.SERVER_ERROR });
+    }
+  });
+
+  app.post('/api/payments/razorpay/webhook', (req: AuthenticatedRequest, res) => {
+    const rzp = getRazorpayConfig();
+    const sig = String(req.headers['x-razorpay-signature'] || '');
+    if (!rzp || !rzp.webhookSecret || !req.rawBody || !sig) {
+      res.status(400).json({ error: MSG.PAYMENT_SIGNATURE_INVALID });
+      return;
+    }
+
+    const expected = crypto
+      .createHmac('sha256', rzp.webhookSecret)
+      .update(req.rawBody)
+      .digest('hex');
+
+    if (!safeTimingEqual(expected, sig)) {
+      res.status(400).json({ error: MSG.PAYMENT_SIGNATURE_INVALID });
+      return;
+    }
+
+    const event = req.body?.event;
+    const payEntity = req.body?.payload?.payment?.entity;
+    if (
+      (event === 'payment.captured' || event === 'order.paid') &&
+      payEntity?.order_id &&
+      payEntity?.id
+    ) {
+      const db = getDb();
+      const order = db
+        .prepare(
+          `SELECT id, order_ref, user_id, payment_type, course_id, original_amount, discount_amount,
+                  payable_amount, payment_method, provider, razorpay_order_id, razorpay_payment_id, utr_reference, status
+           FROM payment_orders WHERE razorpay_order_id = ?`
+        )
+        .get(String(payEntity.order_id)) as PaymentOrderRow | undefined;
+
+      if (order && Number(payEntity.amount) === order.payable_amount * 100) {
+        fulfillVerifiedOrder(db, order, {
+          gatewayName: 'razorpay_live',
+          gatewayPaymentId: String(payEntity.id),
+          verificationNote: `Webhook confirmed (${event})`,
+        });
+      }
+    }
+
+    res.json({ ok: true });
+  });
+
+  app.post('/api/payments/submit-utr', requireStudent, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const orderRef = typeof req.body?.orderRef === 'string' ? req.body.orderRef.trim() : '';
+    const utrReference =
+      typeof req.body?.utrReference === 'string' ? req.body.utrReference.trim().toUpperCase() : '';
+    const payerNote = typeof req.body?.payerNote === 'string' ? req.body.payerNote.trim().slice(0, 120) : '';
+
+    if (!orderRef) {
+      res.status(404).json({ error: MSG.ORDER_NOT_FOUND });
+      return;
+    }
+    if (!isValidUtr(utrReference)) {
+      res.status(400).json({ error: MSG.UTR_INVALID });
+      return;
+    }
+
+    const order = db
+      .prepare(
+        `SELECT id, status, provider FROM payment_orders
+         WHERE order_ref = ? AND user_id = ?`
+      )
+      .get(orderRef, req.auth!.userId) as
+      | { id: number; status: string; provider: string }
+      | undefined;
+
+    if (!order) {
+      res.status(404).json({ error: MSG.ORDER_NOT_FOUND });
+      return;
+    }
+    if (order.status === 'paid') {
+      res.json({ status: 'paid', orderRef, utrReference });
+      return;
+    }
+
+    const duplicateUtr = db
+      .prepare(
+        `SELECT id FROM payment_orders
+         WHERE UPPER(utr_reference) = ? AND id != ? AND status IN ('pending_verification', 'paid')`
+      )
+      .get(utrReference, order.id) as { id: number } | undefined;
+
+    if (duplicateUtr) {
+      res.status(409).json({ error: MSG.UTR_DUPLICATE });
+      return;
+    }
+
+    db.prepare(
+      `UPDATE payment_orders
+       SET utr_reference = ?, payer_note = ?, status = 'pending_verification', verification_note = ''
+       WHERE id = ? AND user_id = ?`
+    ).run(utrReference, payerNote, order.id, req.auth!.userId);
+
+    res.status(202).json({
+      status: 'pending_verification',
+      orderRef,
+      utrReference,
+      message: bi(
+        'UTR submitted! Your course/membership will unlock as soon as the institute verifies this bank/UPI credit.',
+        'UTR సమర్పించబడింది! ఇన్‌స్టిట్యూట్ బ్యాంక్/UPI క్రెడిట్ నిర్ధారించిన వెంటనే కోర్సు ఓపెన్ అవుతుంది.'
+      ),
+    });
+  });
+
+  // Disable unverified instant-paid shortcuts so clicking Pay never unlocks without real verification
+  app.post('/api/student/membership/purchase', requireStudent, (_req, res) => {
+    res.status(402).json({ error: MSG.DIRECT_ENROLL_DISABLED });
+  });
+
+  app.post('/api/student/enroll', requireStudent, (_req, res) => {
+    res.status(402).json({ error: MSG.DIRECT_ENROLL_DISABLED });
+  });
+
+  app.patch('/api/student/enrollments/:id/progress', requireStudent, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const enrollmentId = Number(req.params.id);
+    const userId = req.auth!.userId;
+
+    const enrollment = db
+      .prepare(
+        `SELECT e.id, e.user_id, c.syllabus_json
+         FROM enrollments e
+         JOIN courses c ON c.id = e.course_id
+         WHERE e.id = ? AND e.user_id = ?`
+      )
+      .get(enrollmentId, userId) as
+      | { id: number; user_id: number; syllabus_json: string }
+      | undefined;
+
+    if (!enrollment) {
+      res.status(404).json({ error: MSG.COURSE_NOT_FOUND });
+      return;
+    }
+
+    const syllabus = parseSyllabus(enrollment.syllabus_json);
+    const rawModules: unknown[] = Array.isArray(req.body?.completedModules)
+      ? req.body.completedModules
+      : [];
+    const validIndices: number[] = Array.from(
+      new Set(
+        rawModules
+          .map((item) => Number(item))
+          .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < syllabus.length)
+      )
+    ).sort((a, b) => a - b);
+
+    const progressPct =
+      syllabus.length > 0 ? Math.round((validIndices.length / syllabus.length) * 100) : 0;
+
+    db.prepare(
+      `UPDATE enrollments
+       SET completed_modules_json = ?, progress_pct = ?
+       WHERE id = ? AND user_id = ?`
+    ).run(JSON.stringify(validIndices), progressPct, enrollmentId, userId);
+
+    res.json({
+      enrollmentId,
+      completedModules: validIndices,
+      progressPct,
+    });
+  });
+
+  // ==========================================
+  // ADMIN ROUTES (STRICT ROLE GUARD)
+  // ==========================================
+  app.get('/api/admin/overview', requireAdmin, (_req, res) => {
+    const db = getDb();
+
+    const totalStudents = (
+      db.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'student'").get() as { cnt: number }
+    ).cnt;
+
+    const newJoinsThisMonth = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM users
+           WHERE role = 'student' AND strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now')`
+        )
+        .get() as { cnt: number }
+    ).cnt;
+
+    const activeMemberCount = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM memberships
+           WHERE status = 'active' AND datetime(expires_at) > datetime('now')`
+        )
+        .get() as { cnt: number }
+    ).cnt;
+
+    const membershipRevenue = (
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(amount), 0) AS total FROM payments
+           WHERE payment_type = 'membership' AND status = 'paid'`
+        )
+        .get() as { total: number }
+    ).total;
+
+    const courseRevenue = (
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(amount), 0) AS total FROM payments
+           WHERE payment_type = 'course_enrollment' AND status = 'paid'`
+        )
+        .get() as { total: number }
+    ).total;
+
+    const popularRow = db
+      .prepare(
+        `SELECT c.name, COUNT(e.id) AS enrollments
+         FROM courses c
+         LEFT JOIN enrollments e ON e.course_id = c.id
+         GROUP BY c.id
+         ORDER BY enrollments DESC, c.view_count DESC
+         LIMIT 1`
+      )
+      .get() as { name: string; enrollments: number } | undefined;
+
+    const liveSessionsCount = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM student_sessions
+           WHERE is_active = 1 AND datetime(last_heartbeat_at) >= datetime('now', '-5 minutes')`
+        )
+        .get() as { cnt: number }
+    ).cnt;
+
+    const allCourseViews = db
+      .prepare(
+        `SELECT c.id, c.slug, c.name, c.fee, c.duration, c.mode, c.view_count,
+                COUNT(e.id) AS enrollment_count,
+                COALESCE(SUM(e.paid_fee), 0) AS total_revenue,
+                COALESCE(ROUND(AVG(e.progress_pct)), 0) AS avg_progress,
+                SUM(CASE WHEN u.student_type = 'online' THEN 1 ELSE 0 END) AS online_count,
+                SUM(CASE WHEN u.student_type = 'in_person' THEN 1 ELSE 0 END) AS in_person_count
+         FROM courses c
+         LEFT JOIN enrollments e ON e.course_id = c.id
+         LEFT JOIN users u ON u.id = e.user_id
+         GROUP BY c.id
+         ORDER BY enrollment_count DESC, c.view_count DESC, c.id ASC`
+      )
+      .all() as Array<{
+      id: number;
+      slug: string;
+      name: string;
+      fee: number;
+      duration: string;
+      mode: string;
+      view_count: number;
+      enrollment_count: number;
+      total_revenue: number;
+      avg_progress: number;
+      online_count: number;
+      in_person_count: number;
+    }>;
+
+    res.json({
+      kpis: {
+        totalStudents,
+        newJoinsThisMonth,
+        activeMemberCount,
+        membershipRevenue,
+        courseRevenue,
+        mostPopularCourse: popularRow ? popularRow.name : 'N/A',
+        mostPopularEnrollments: popularRow ? popularRow.enrollments : 0,
+        liveSessionsCount,
+      },
+      allCourseViews: allCourseViews.map((c) => ({
+        id: c.id,
+        slug: c.slug,
+        name: c.name,
+        fee: c.fee,
+        duration: c.duration,
+        mode: c.mode,
+        viewCount: c.view_count,
+        enrollmentCount: c.enrollment_count,
+        totalRevenue: c.total_revenue,
+        avgProgress: c.avg_progress,
+        onlineCount: c.online_count || 0,
+        inPersonCount: c.in_person_count || 0,
+      })),
+    });
+  });
+
+  app.get('/api/admin/students', requireAdmin, (req, res) => {
+    const db = getDb();
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+    const courseId = typeof req.query.courseId === 'string' ? Number(req.query.courseId) : 0;
+    const studentType = typeof req.query.studentType === 'string' ? req.query.studentType.trim() : '';
+    const membershipStatus =
+      typeof req.query.membershipStatus === 'string' ? req.query.membershipStatus.trim() : '';
+    const joinMonth = typeof req.query.joinMonth === 'string' ? req.query.joinMonth.trim() : '';
+
+    const conditions: string[] = ["u.role = 'student'"];
+    const params: (string | number)[] = [];
+
+    if (search) {
+      conditions.push('(LOWER(u.name) LIKE ? OR LOWER(u.email) LIKE ? OR u.phone LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+    }
+    if (studentType === 'online' || studentType === 'in_person') {
+      conditions.push('u.student_type = ?');
+      params.push(studentType);
+    }
+    if (joinMonth && /^\d{4}-\d{2}$/.test(joinMonth)) {
+      conditions.push("strftime('%Y-%m', u.created_at) = ?");
+      params.push(joinMonth);
+    }
+    if (courseId > 0) {
+      conditions.push('EXISTS (SELECT 1 FROM enrollments e2 WHERE e2.user_id = u.id AND e2.course_id = ?)');
+      params.push(courseId);
+    }
+    if (membershipStatus === 'active') {
+      conditions.push("m.status = 'active' AND datetime(m.expires_at) > datetime('now')");
+    } else if (membershipStatus === 'none') {
+      conditions.push('m.id IS NULL');
+    } else if (membershipStatus === 'expired') {
+      conditions.push("m.id IS NOT NULL AND (m.status != 'active' OR datetime(m.expires_at) <= datetime('now'))");
+    }
+
+    const rows = db
+      .prepare(
+        `SELECT u.id, u.name, u.email, u.phone, u.student_type, u.created_at,
+                m.id AS membership_id, m.membership_code, m.status AS membership_status,
+                m.remaining_hours, m.total_hours, m.expires_at
+         FROM users u
+         LEFT JOIN memberships m ON m.user_id = u.id
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY u.created_at DESC, u.id DESC`
+      )
+      .all(...params) as Array<{
+      id: number;
+      name: string;
+      email: string | null;
+      phone: string | null;
+      student_type: 'online' | 'in_person';
+      created_at: string;
+      membership_id: number | null;
+      membership_code: string | null;
+      membership_status: string | null;
+      remaining_hours: number | null;
+      total_hours: number | null;
+      expires_at: string | null;
+    }>;
+
+    const enrollmentsAll = db
+      .prepare(
+        `SELECT e.user_id, e.course_id, c.name AS course_name, e.paid_fee, e.progress_pct
+         FROM enrollments e
+         JOIN courses c ON c.id = e.course_id`
+      )
+      .all() as Array<{
+      user_id: number;
+      course_id: number;
+      course_name: string;
+      paid_fee: number;
+      progress_pct: number;
+    }>;
+
+    const enrollMap = new Map<
+      number,
+      Array<{ courseId: number; courseName: string; paidFee: number; progressPct: number }>
+    >();
+    for (const enr of enrollmentsAll) {
+      const list = enrollMap.get(enr.user_id) || [];
+      list.push({
+        courseId: enr.course_id,
+        courseName: enr.course_name,
+        paidFee: enr.paid_fee,
+        progressPct: enr.progress_pct,
+      });
+      enrollMap.set(enr.user_id, list);
+    }
+
+    res.json({
+      students: rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        email: r.email,
+        phone: r.phone,
+        studentType: r.student_type,
+        createdAt: r.created_at,
+        enrollments: enrollMap.get(r.id) || [],
+        membership: r.membership_id
+          ? {
+              id: r.membership_id,
+              membershipCode: r.membership_code,
+              status: r.membership_status,
+              remainingHours: r.remaining_hours,
+              totalHours: r.total_hours,
+              expiresAt: r.expires_at,
+            }
+          : null,
+      })),
+    });
+  });
+
+  app.post('/api/admin/students', requireAdmin, (req, res) => {
+    const db = getDb();
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const emailRaw = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const phoneRaw = typeof req.body?.phone === 'string' ? normalizePhone(req.body.phone) : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const studentType =
+      req.body?.studentType === 'in_person' || req.body?.studentType === 'online'
+        ? req.body.studentType
+        : 'in_person';
+    const initialCourseId = req.body?.courseId ? Number(req.body.courseId) : 0;
+
+    if (name.length < 2) {
+      res.status(400).json({ error: MSG.NAME_REQUIRED });
+      return;
+    }
+    if (emailRaw && !isValidEmail(emailRaw)) {
+      res.status(400).json({ error: MSG.EMAIL_INVALID });
+      return;
+    }
+    if (!isValidPhone(phoneRaw)) {
+      res.status(400).json({ error: MSG.PHONE_INVALID });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: MSG.PASSWORD_WEAK });
+      return;
+    }
+
+    const emailValue = emailRaw || null;
+    const duplicate = db
+      .prepare('SELECT id FROM users WHERE (email IS NOT NULL AND LOWER(email) = LOWER(?)) OR phone = ?')
+      .get(emailValue || '', phoneRaw) as { id: number } | undefined;
+    if (duplicate) {
+      res.status(409).json({ error: MSG.DUPLICATE_ACCOUNT });
+      return;
+    }
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const ins = db
+        .prepare(
+          `INSERT INTO users (name, email, phone, password_hash, role, student_type)
+           VALUES (?, ?, ?, ?, 'student', ?)`
+        )
+        .run(name, emailValue, phoneRaw, hashPassword(password), studentType);
+      const studentId = Number(ins.lastInsertRowid);
+
+      if (initialCourseId > 0) {
+        const course = db
+          .prepare('SELECT id, fee FROM courses WHERE id = ?')
+          .get(initialCourseId) as { id: number; fee: number } | undefined;
+        if (course) {
+          const enr = db
+            .prepare(
+              `INSERT INTO enrollments (user_id, course_id, original_fee, discount_amount, paid_fee, progress_pct, completed_modules_json)
+               VALUES (?, ?, ?, 0, ?, 0, '[]')`
+            )
+            .run(studentId, course.id, course.fee, course.fee);
+          db.prepare(
+            `INSERT INTO payments (user_id, payment_type, reference_id, amount, discount_applied, gateway, gateway_payment_id, status)
+             VALUES (?, 'course_enrollment', ?, ?, 0, 'admin_manual', ?, 'paid')`
+          ).run(studentId, Number(enr.lastInsertRowid), course.fee, `adm_enr_${Date.now()}`);
+        }
+      }
+
+      db.exec('COMMIT');
+      res.status(201).json({ id: studentId, name, email: emailValue, phone: phoneRaw, studentType });
+    } catch {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      res.status(500).json({ error: MSG.SERVER_ERROR });
+    }
+  });
+
+  app.patch('/api/admin/students/:id', requireAdmin, (req, res) => {
+    const db = getDb();
+    const id = Number(req.params.id);
+    const existing = db
+      .prepare("SELECT id, name, email, phone, student_type FROM users WHERE id = ? AND role = 'student'")
+      .get(id) as
+      | { id: number; name: string; email: string | null; phone: string | null; student_type: string }
+      | undefined;
+
+    if (!existing) {
+      res.status(404).json({ error: MSG.STUDENT_NOT_FOUND });
+      return;
+    }
+
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : existing.name;
+    const emailRaw =
+      typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : existing.email || '';
+    const phoneRaw =
+      typeof req.body?.phone === 'string' ? normalizePhone(req.body.phone) : existing.phone || '';
+    const studentType =
+      req.body?.studentType === 'online' || req.body?.studentType === 'in_person'
+        ? req.body.studentType
+        : existing.student_type;
+    const newPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (name.length < 2) {
+      res.status(400).json({ error: MSG.NAME_REQUIRED });
+      return;
+    }
+    if (emailRaw && !isValidEmail(emailRaw)) {
+      res.status(400).json({ error: MSG.EMAIL_INVALID });
+      return;
+    }
+    if (!isValidPhone(phoneRaw)) {
+      res.status(400).json({ error: MSG.PHONE_INVALID });
+      return;
+    }
+    if (newPassword && newPassword.length < 6) {
+      res.status(400).json({ error: MSG.PASSWORD_WEAK });
+      return;
+    }
+
+    const duplicate = db
+      .prepare(
+        'SELECT id FROM users WHERE id != ? AND ((email IS NOT NULL AND LOWER(email) = LOWER(?)) OR phone = ?)'
+      )
+      .get(id, emailRaw || '', phoneRaw) as { id: number } | undefined;
+    if (duplicate) {
+      res.status(409).json({ error: MSG.DUPLICATE_ACCOUNT });
+      return;
+    }
+
+    if (newPassword) {
+      db.prepare(
+        'UPDATE users SET name = ?, email = ?, phone = ?, student_type = ?, password_hash = ? WHERE id = ?'
+      ).run(name, emailRaw || null, phoneRaw, studentType, hashPassword(newPassword), id);
+    } else {
+      db.prepare('UPDATE users SET name = ?, email = ?, phone = ?, student_type = ? WHERE id = ?').run(
+        name,
+        emailRaw || null,
+        phoneRaw,
+        studentType,
+        id
+      );
+    }
+
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/admin/students/:id', requireAdmin, (req, res) => {
+    const db = getDb();
+    const id = Number(req.params.id);
+    const result = db.prepare("DELETE FROM users WHERE id = ? AND role = 'student'").run(id);
+    if (result.changes === 0) {
+      res.status(404).json({ error: MSG.STUDENT_NOT_FOUND });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/sessions', requireAdmin, (_req, res) => {
+    const db = getDb();
+    const rows = db
+      .prepare(
+        `SELECT s.id, s.user_id, s.token_id, s.user_agent, s.ip_address,
+                s.login_at, s.last_heartbeat_at, s.logged_out_at, s.is_active,
+                CASE WHEN s.is_active = 1 AND datetime(s.last_heartbeat_at) >= datetime('now', '-5 minutes') THEN 1 ELSE 0 END AS is_live_now,
+                u.name AS student_name, u.email AS student_email, u.phone AS student_phone, u.student_type
+         FROM student_sessions s
+         JOIN users u ON u.id = s.user_id
+         ORDER BY is_live_now DESC, s.is_active DESC, s.last_heartbeat_at DESC
+         LIMIT 100`
+      )
+      .all() as Array<{
+      id: number;
+      user_id: number;
+      token_id: string;
+      user_agent: string;
+      ip_address: string;
+      login_at: string;
+      last_heartbeat_at: string;
+      logged_out_at: string | null;
+      is_active: number;
+      is_live_now: number;
+      student_name: string;
+      student_email: string | null;
+      student_phone: string | null;
+      student_type: string;
+    }>;
+
+    res.json({
+      sessions: rows.map((s) => ({
+        id: s.id,
+        userId: s.user_id,
+        studentName: s.student_name,
+        studentEmail: s.student_email,
+        studentPhone: s.student_phone,
+        studentType: s.student_type,
+        userAgent: s.user_agent,
+        ipAddress: s.ip_address,
+        loginAt: s.login_at,
+        lastHeartbeatAt: s.last_heartbeat_at,
+        loggedOutAt: s.logged_out_at,
+        isActive: s.is_active === 1,
+        isLiveNow: s.is_live_now === 1,
+      })),
+    });
+  });
+
+  app.post('/api/admin/sessions/:id/logout', requireAdmin, (req, res) => {
+    const db = getDb();
+    const id = Number(req.params.id);
+    db.prepare(
+      `UPDATE student_sessions
+       SET is_active = 0, logged_out_at = datetime('now')
+       WHERE id = ?`
+    ).run(id);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/memberships', requireAdmin, (_req, res) => {
+    const db = getDb();
+    const memberships = db
+      .prepare(
+        `SELECT m.id, m.user_id, m.membership_code, m.status, m.total_hours, m.remaining_hours,
+                m.issued_at, m.expires_at,
+                u.name AS student_name, u.email AS student_email, u.phone AS student_phone, u.student_type
+         FROM memberships m
+         JOIN users u ON u.id = m.user_id
+         ORDER BY m.id DESC`
+      )
+      .all() as Array<{
+      id: number;
+      user_id: number;
+      membership_code: string;
+      status: string;
+      total_hours: number;
+      remaining_hours: number;
+      issued_at: string;
+      expires_at: string;
+      student_name: string;
+      student_email: string | null;
+      student_phone: string | null;
+      student_type: string;
+    }>;
+
+    const logs = db
+      .prepare(
+        `SELECT l.id, l.membership_id, l.delta_hours, l.previous_hours, l.new_hours, l.reason, l.created_at,
+                m.membership_code, stu.name AS student_name, adm.name AS changed_by_name
+         FROM membership_hours_log l
+         JOIN memberships m ON m.id = l.membership_id
+         JOIN users stu ON stu.id = m.user_id
+         LEFT JOIN users adm ON adm.id = l.changed_by_user_id
+         ORDER BY l.created_at DESC, l.id DESC
+         LIMIT 100`
+      )
+      .all() as Array<{
+      id: number;
+      membership_id: number;
+      delta_hours: number;
+      previous_hours: number;
+      new_hours: number;
+      reason: string;
+      created_at: string;
+      membership_code: string;
+      student_name: string;
+      changed_by_name: string | null;
+    }>;
+
+    res.json({
+      memberships: memberships.map((m) => ({
+        id: m.id,
+        userId: m.user_id,
+        membershipCode: m.membership_code,
+        status: m.status,
+        totalHours: m.total_hours,
+        remainingHours: m.remaining_hours,
+        issuedAt: m.issued_at,
+        expiresAt: m.expires_at,
+        studentName: m.student_name,
+        studentEmail: m.student_email,
+        studentPhone: m.student_phone,
+        studentType: m.student_type,
+      })),
+      hoursLog: logs.map((l) => ({
+        id: l.id,
+        membershipId: l.membership_id,
+        membershipCode: l.membership_code,
+        studentName: l.student_name,
+        deltaHours: l.delta_hours,
+        previousHours: l.previous_hours,
+        newHours: l.new_hours,
+        reason: l.reason,
+        changedByName: l.changed_by_name || 'System',
+        createdAt: l.created_at,
+      })),
+    });
+  });
+
+  app.post('/api/admin/memberships', requireAdmin, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const userId = Number(req.body?.userId);
+    const totalHours = req.body?.totalHours !== undefined ? Number(req.body.totalHours) : 30;
+    const recordPayment = req.body?.recordPayment !== false;
+
+    const student = db
+      .prepare("SELECT id FROM users WHERE id = ? AND role = 'student'")
+      .get(userId) as { id: number } | undefined;
+    if (!student) {
+      res.status(404).json({ error: MSG.STUDENT_NOT_FOUND });
+      return;
+    }
+
+    const existing = db
+      .prepare('SELECT id FROM memberships WHERE user_id = ?')
+      .get(userId) as { id: number } | undefined;
+    if (existing) {
+      res.status(409).json({ error: MSG.MEMBERSHIP_ALREADY_ACTIVE });
+      return;
+    }
+
+    if (!Number.isFinite(totalHours) || totalHours < 0) {
+      res.status(400).json({ error: MSG.HOURS_NEGATIVE });
+      return;
+    }
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const code = generateNextMembershipCode(db);
+      const ins = db
+        .prepare(
+          `INSERT INTO memberships (user_id, membership_code, status, total_hours, remaining_hours, issued_at, expires_at)
+           VALUES (?, ?, 'active', ?, ?, datetime('now'), datetime('now', '+1 year'))`
+        )
+        .run(userId, code, totalHours, totalHours);
+      const membershipId = Number(ins.lastInsertRowid);
+
+      db.prepare(
+        `INSERT INTO membership_hours_log (membership_id, changed_by_user_id, delta_hours, previous_hours, new_hours, reason)
+         VALUES (?, ?, ?, 0, ?, 'Computer Lab Membership issued by Admin')`
+      ).run(membershipId, req.auth!.userId, totalHours, totalHours);
+
+      if (recordPayment) {
+        db.prepare(
+          `INSERT INTO payments (user_id, payment_type, reference_id, amount, discount_applied, gateway, gateway_payment_id, status)
+           VALUES (?, 'membership', ?, 500, 0, 'admin_manual', ?, 'paid')`
+        ).run(userId, membershipId, `adm_mem_${Date.now()}`);
+      }
+
+      db.exec('COMMIT');
+      res.status(201).json({ id: membershipId, membershipCode: code });
+    } catch {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      res.status(500).json({ error: MSG.SERVER_ERROR });
+    }
+  });
+
+  app.patch('/api/admin/memberships/:id', requireAdmin, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const id = Number(req.params.id);
+    const membership = db
+      .prepare('SELECT id, status, total_hours, remaining_hours, expires_at FROM memberships WHERE id = ?')
+      .get(id) as
+      | {
+          id: number;
+          status: 'active' | 'expired' | 'cancelled';
+          total_hours: number;
+          remaining_hours: number;
+          expires_at: string;
+        }
+      | undefined;
+
+    if (!membership) {
+      res.status(404).json({ error: MSG.MEMBERSHIP_NOT_FOUND });
+      return;
+    }
+
+    const nextStatus =
+      req.body?.status === 'active' ||
+      req.body?.status === 'expired' ||
+      req.body?.status === 'cancelled'
+        ? req.body.status
+        : membership.status;
+    const nextExpiresAt =
+      typeof req.body?.expiresAt === 'string' && req.body.expiresAt.trim()
+        ? req.body.expiresAt.trim()
+        : membership.expires_at;
+
+    const hasDelta = req.body?.deltaHours !== undefined && req.body?.deltaHours !== null && req.body?.deltaHours !== '';
+    const deltaHours = hasDelta ? Number(req.body.deltaHours) : 0;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+
+    if (hasDelta) {
+      if (!Number.isFinite(deltaHours) || deltaHours === 0 || reason.length < 3) {
+        res.status(400).json({ error: MSG.HOURS_INVALID });
+        return;
+      }
+      const newHours = Math.round((membership.remaining_hours + deltaHours) * 100) / 100;
+      if (newHours < 0) {
+        res.status(400).json({ error: MSG.HOURS_NEGATIVE });
+        return;
+      }
+      const nextTotalHours = Math.max(membership.total_hours, newHours);
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare(
+          `UPDATE memberships
+           SET status = ?, expires_at = ?, remaining_hours = ?, total_hours = ?
+           WHERE id = ?`
+        ).run(nextStatus, nextExpiresAt, newHours, nextTotalHours, id);
+
+        db.prepare(
+          `INSERT INTO membership_hours_log (membership_id, changed_by_user_id, delta_hours, previous_hours, new_hours, reason)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        ).run(id, req.auth!.userId, deltaHours, membership.remaining_hours, newHours, reason);
+
+        db.exec('COMMIT');
+        res.json({ ok: true, remainingHours: newHours });
+      } catch {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        res.status(500).json({ error: MSG.SERVER_ERROR });
+      }
+      return;
+    }
+
+    db.prepare('UPDATE memberships SET status = ?, expires_at = ? WHERE id = ?').run(
+      nextStatus,
+      nextExpiresAt,
+      id
+    );
+    res.json({ ok: true, remainingHours: membership.remaining_hours });
+  });
+
+  app.delete('/api/admin/memberships/:id', requireAdmin, (req, res) => {
+    const db = getDb();
+    const id = Number(req.params.id);
+    const result = db.prepare('DELETE FROM memberships WHERE id = ?').run(id);
+    if (result.changes === 0) {
+      res.status(404).json({ error: MSG.MEMBERSHIP_NOT_FOUND });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/courses', requireAdmin, (_req, res) => {
+    const db = getDb();
+    const rows = db
+      .prepare(
+        `SELECT c.id, c.slug, c.name, c.description, c.fee, c.duration, c.mode, c.syllabus_json, c.view_count,
+                COUNT(e.id) AS enrollment_count
+         FROM courses c
+         LEFT JOIN enrollments e ON e.course_id = c.id
+         GROUP BY c.id
+         ORDER BY c.id ASC`
+      )
+      .all() as Array<{
+      id: number;
+      slug: string;
+      name: string;
+      description: string;
+      fee: number;
+      duration: string;
+      mode: string;
+      syllabus_json: string;
+      view_count: number;
+      enrollment_count: number;
+    }>;
+
+    res.json({
+      courses: rows.map((r) => ({
+        id: r.id,
+        slug: r.slug,
+        name: r.name,
+        description: r.description,
+        fee: r.fee,
+        duration: r.duration,
+        mode: r.mode,
+        syllabus: parseSyllabus(r.syllabus_json),
+        viewCount: r.view_count,
+        enrollmentCount: r.enrollment_count,
+      })),
+    });
+  });
+
+  app.post('/api/admin/courses', requireAdmin, (req, res) => {
+    const db = getDb();
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+    const fee = Number(req.body?.fee);
+    const duration = typeof req.body?.duration === 'string' ? req.body.duration.trim() : '';
+    const mode = req.body?.mode;
+    const syllabus: SyllabusModule[] = Array.isArray(req.body?.syllabus) ? req.body.syllabus : [];
+
+    if (
+      name.length < 2 ||
+      description.length < 10 ||
+      !Number.isFinite(fee) ||
+      fee < 0 ||
+      !duration ||
+      (mode !== 'In-person' && mode !== 'Online' && mode !== 'Both')
+    ) {
+      res.status(400).json({ error: MSG.INVALID_INPUT });
+      return;
+    }
+
+    let slug = slugify(name);
+    const slugExists = db.prepare('SELECT id FROM courses WHERE slug = ?').get(slug) as
+      | { id: number }
+      | undefined;
+    if (slugExists) {
+      slug = `${slug}-${Date.now().toString().slice(-4)}`;
+    }
+
+    const ins = db
+      .prepare(
+        `INSERT INTO courses (slug, name, description, fee, duration, mode, syllabus_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(slug, name, description, Math.round(fee), duration, mode, JSON.stringify(syllabus));
+
+    res.status(201).json({ id: Number(ins.lastInsertRowid), slug });
+  });
+
+  app.patch('/api/admin/courses/:id', requireAdmin, (req, res) => {
+    const db = getDb();
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM courses WHERE id = ?').get(id) as
+      | {
+          id: number;
+          name: string;
+          description: string;
+          fee: number;
+          duration: string;
+          mode: string;
+          syllabus_json: string;
+        }
+      | undefined;
+
+    if (!existing) {
+      res.status(404).json({ error: MSG.COURSE_NOT_FOUND });
+      return;
+    }
+
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : existing.name;
+    const description =
+      typeof req.body?.description === 'string' ? req.body.description.trim() : existing.description;
+    const fee = req.body?.fee !== undefined ? Number(req.body.fee) : existing.fee;
+    const duration =
+      typeof req.body?.duration === 'string' ? req.body.duration.trim() : existing.duration;
+    const mode =
+      req.body?.mode === 'In-person' || req.body?.mode === 'Online' || req.body?.mode === 'Both'
+        ? req.body.mode
+        : existing.mode;
+    const syllabus = Array.isArray(req.body?.syllabus)
+      ? JSON.stringify(req.body.syllabus)
+      : existing.syllabus_json;
+
+    if (name.length < 2 || description.length < 10 || !Number.isFinite(fee) || fee < 0 || !duration) {
+      res.status(400).json({ error: MSG.INVALID_INPUT });
+      return;
+    }
+
+    db.prepare(
+      `UPDATE courses
+       SET name = ?, description = ?, fee = ?, duration = ?, mode = ?, syllabus_json = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(name, description, Math.round(fee), duration, mode, syllabus, id);
+
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/admin/courses/:id', requireAdmin, (req, res) => {
+    const db = getDb();
+    const id = Number(req.params.id);
+    const result = db.prepare('DELETE FROM courses WHERE id = ?').run(id);
+    if (result.changes === 0) {
+      res.status(404).json({ error: MSG.COURSE_NOT_FOUND });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // ==========================================
+  // ADMIN PAYMENT SETTINGS & UTR VERIFICATION
+  // ==========================================
+  app.get('/api/admin/payment-settings', requireAdmin, (_req, res) => {
+    const db = getDb();
+    const settings = getPaymentSettings(db);
+    const rzp = getRazorpayConfig();
+    res.json({
+      settings: {
+        merchantName: settings.merchant_name,
+        merchantUpiId: settings.merchant_upi_id,
+        bankAccountName: settings.bank_account_name,
+        bankAccountNumber: settings.bank_account_number,
+        bankIfsc: settings.bank_ifsc,
+        bankName: settings.bank_name,
+        updatedAt: settings.updated_at,
+      },
+      razorpayLive: Boolean(rzp),
+      razorpayKeyId: rzp ? rzp.keyId : null,
+    });
+  });
+
+  app.put('/api/admin/payment-settings', requireAdmin, (req, res) => {
+    const db = getDb();
+    const merchantName =
+      typeof req.body?.merchantName === 'string' && req.body.merchantName.trim()
+        ? req.body.merchantName.trim()
+        : 'SSR Technologies';
+    const merchantUpiId =
+      typeof req.body?.merchantUpiId === 'string' ? req.body.merchantUpiId.trim() : '';
+    const bankAccountName =
+      typeof req.body?.bankAccountName === 'string' && req.body.bankAccountName.trim()
+        ? req.body.bankAccountName.trim()
+        : 'SSR Technologies';
+    const bankAccountNumber =
+      typeof req.body?.bankAccountNumber === 'string' ? req.body.bankAccountNumber.trim() : '';
+    const bankIfsc =
+      typeof req.body?.bankIfsc === 'string' ? req.body.bankIfsc.trim().toUpperCase() : '';
+    const bankName = typeof req.body?.bankName === 'string' ? req.body.bankName.trim() : '';
+
+    if (merchantUpiId && !isValidUpiId(merchantUpiId)) {
+      res.status(400).json({ error: MSG.UPI_ID_INVALID });
+      return;
+    }
+    if (bankIfsc && !isValidIfsc(bankIfsc)) {
+      res.status(400).json({ error: MSG.IFSC_INVALID });
+      return;
+    }
+    if (bankAccountNumber && !/^\d{6,20}$/.test(bankAccountNumber)) {
+      res.status(400).json({ error: MSG.INVALID_INPUT });
+      return;
+    }
+
+    db.prepare(
+      `UPDATE institute_payment_settings
+       SET merchant_name = ?, merchant_upi_id = ?, bank_account_name = ?,
+           bank_account_number = ?, bank_ifsc = ?, bank_name = ?, updated_at = datetime('now')
+       WHERE id = 1`
+    ).run(merchantName, merchantUpiId, bankAccountName, bankAccountNumber, bankIfsc, bankName);
+
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/payment-orders', requireAdmin, (req, res) => {
+    const db = getDb();
+    const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const where = status ? 'WHERE po.status = ?' : '';
+    const params = status ? [status] : [];
+
+    const rows = db
+      .prepare(
+        `SELECT po.id, po.order_ref, po.user_id, po.payment_type, po.course_id,
+                po.original_amount, po.discount_amount, po.payable_amount,
+                po.payment_method, po.provider, po.razorpay_order_id, po.razorpay_payment_id,
+                po.utr_reference, po.payer_note, po.status, po.verification_note,
+                po.created_at, po.verified_at,
+                u.name AS student_name, u.email AS student_email, u.phone AS student_phone,
+                c.name AS course_name
+         FROM payment_orders po
+         JOIN users u ON u.id = po.user_id
+         LEFT JOIN courses c ON c.id = po.course_id
+         ${where}
+         ORDER BY CASE WHEN po.status = 'pending_verification' THEN 0 ELSE 1 END,
+                  po.created_at DESC, po.id DESC
+         LIMIT 200`
+      )
+      .all(...params) as Array<{
+      id: number;
+      order_ref: string;
+      user_id: number;
+      payment_type: string;
+      course_id: number | null;
+      original_amount: number;
+      discount_amount: number;
+      payable_amount: number;
+      payment_method: string;
+      provider: string;
+      razorpay_order_id: string | null;
+      razorpay_payment_id: string | null;
+      utr_reference: string | null;
+      payer_note: string;
+      status: string;
+      verification_note: string;
+      created_at: string;
+      verified_at: string | null;
+      student_name: string;
+      student_email: string | null;
+      student_phone: string | null;
+      course_name: string | null;
+    }>;
+
+    res.json({
+      orders: rows.map((r) => ({
+        id: r.id,
+        orderRef: r.order_ref,
+        userId: r.user_id,
+        studentName: r.student_name,
+        studentEmail: r.student_email,
+        studentPhone: r.student_phone,
+        paymentType: r.payment_type,
+        courseId: r.course_id,
+        courseName: r.course_name,
+        originalAmount: r.original_amount,
+        discountAmount: r.discount_amount,
+        payableAmount: r.payable_amount,
+        paymentMethod: r.payment_method,
+        provider: r.provider,
+        razorpayOrderId: r.razorpay_order_id,
+        razorpayPaymentId: r.razorpay_payment_id,
+        utrReference: r.utr_reference,
+        payerNote: r.payer_note,
+        status: r.status,
+        verificationNote: r.verification_note,
+        createdAt: r.created_at,
+        verifiedAt: r.verified_at,
+      })),
+    });
+  });
+
+  app.post('/api/admin/payment-orders/:id/verify', requireAdmin, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const id = Number(req.params.id);
+    const action = req.body?.action;
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 200) : '';
+
+    if (action !== 'approve' && action !== 'reject') {
+      res.status(400).json({ error: MSG.INVALID_INPUT });
+      return;
+    }
+
+    const order = db
+      .prepare(
+        `SELECT id, order_ref, user_id, payment_type, course_id, original_amount, discount_amount,
+                payable_amount, payment_method, provider, razorpay_order_id, razorpay_payment_id, utr_reference, status
+         FROM payment_orders WHERE id = ?`
+      )
+      .get(id) as PaymentOrderRow | undefined;
+
+    if (!order) {
+      res.status(404).json({ error: MSG.ORDER_NOT_FOUND });
+      return;
+    }
+
+    if (action === 'reject') {
+      if (order.status === 'paid') {
+        res.status(400).json({ error: MSG.INVALID_INPUT });
+        return;
+      }
+      db.prepare(
+        `UPDATE payment_orders
+         SET status = 'rejected', verified_by_admin_id = ?, verification_note = ?, verified_at = datetime('now')
+         WHERE id = ?`
+      ).run(
+        req.auth!.userId,
+        note || 'Bank/UPI credit not matched in institute statement.',
+        order.id
+      );
+      res.json({ ok: true, status: 'rejected' });
+      return;
+    }
+
+    try {
+      const gatewayPaymentId = order.utr_reference || order.razorpay_payment_id || order.order_ref;
+      const result = fulfillVerifiedOrder(db, order, {
+        gatewayName: order.provider,
+        gatewayPaymentId,
+        adminUserId: req.auth!.userId,
+        verificationNote: note || `Verified bank/UPI receipt (${gatewayPaymentId})`,
+      });
+      res.json({ ok: true, status: 'paid', ...result });
+    } catch {
+      res.status(500).json({ error: MSG.SERVER_ERROR });
+    }
+  });
+
+  return app;
+}

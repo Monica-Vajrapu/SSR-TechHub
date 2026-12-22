@@ -1,0 +1,6 @@
+{
+  "name": "SSR Technologies",
+  "description": "Training institute portal for in-person and online technology courses, Computer Lab membership cards, and student & admin management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
