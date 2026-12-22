@@ -9,6 +9,13 @@ interface RegisterPageProps {
   onNavigate: (path: string) => void;
 }
 
+interface FieldErrors {
+  name?: string;
+  email?: string;
+  phone?: string;
+  password?: string;
+}
+
 export function RegisterPage({ onNavigate }: RegisterPageProps) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -16,31 +23,54 @@ export function RegisterPage({ onNavigate }: RegisterPageProps) {
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+
+  const validateFields = (): FieldErrors => {
+    const next: FieldErrors = {};
+    const trimmedName = name.trim();
+    const trimmedEmail = email.trim().toLowerCase();
+    const trimmedPhone = phone.trim();
+
+    if (!trimmedName) {
+      next.name = UI_ERRORS.FIELD_REQUIRED;
+    } else if (trimmedName.length < 2) {
+      next.name = UI_ERRORS.NAME_REQUIRED;
+    }
+
+    if (!trimmedEmail) {
+      next.email = UI_ERRORS.FIELD_REQUIRED;
+    } else if (!isValidEmail(trimmedEmail)) {
+      next.email = UI_ERRORS.EMAIL_INVALID;
+    }
+
+    if (!trimmedPhone) {
+      next.phone = UI_ERRORS.FIELD_REQUIRED;
+    } else if (!isValidPhone(trimmedPhone)) {
+      next.phone = UI_ERRORS.PHONE_INVALID;
+    }
+
+    if (!password) {
+      next.password = UI_ERRORS.FIELD_REQUIRED;
+    } else if (password.length < 8) {
+      next.password = UI_ERRORS.PASSWORD_WEAK;
+    }
+
+    return next;
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
+    const errors = validateFields();
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      return;
+    }
+
     const trimmedName = name.trim();
     const trimmedEmail = email.trim().toLowerCase();
     const cleanPhone = normalizePhone(phone);
-
-    if (trimmedName.length < 2) {
-      setError(UI_ERRORS.NAME_REQUIRED);
-      return;
-    }
-    if (!isValidEmail(trimmedEmail)) {
-      setError(UI_ERRORS.EMAIL_INVALID);
-      return;
-    }
-    if (!isValidPhone(cleanPhone)) {
-      setError(UI_ERRORS.PHONE_INVALID);
-      return;
-    }
-    if (password.length < 6) {
-      setError(UI_ERRORS.PASSWORD_WEAK);
-      return;
-    }
 
     setSubmitting(true);
     try {
@@ -62,6 +92,13 @@ export function RegisterPage({ onNavigate }: RegisterPageProps) {
     }
   };
 
+  const inputClass = (hasErr?: string) =>
+    `w-full px-3.5 py-2.5 rounded-lg border text-sm text-slate-900 focus:outline-none focus:ring-2 ${
+      hasErr
+        ? 'border-red-400 bg-red-50/30 focus:ring-red-500'
+        : 'border-slate-300 focus:ring-cyan-600'
+    }`;
+
   return (
     <div className="max-w-xl mx-auto px-4 sm:px-6 py-12">
       <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 space-y-6">
@@ -71,7 +108,7 @@ export function RegisterPage({ onNavigate }: RegisterPageProps) {
             Online Student Registration
           </h1>
           <p className="text-sm text-slate-600">
-            Create your SSR Technologies online student account. After registration, you will be
+            Create your SSR TechHub online student account. After registration, you will be
             redirected to sign in.
           </p>
         </div>
@@ -95,65 +132,103 @@ export function RegisterPage({ onNavigate }: RegisterPageProps) {
         <form onSubmit={handleSubmit} className="space-y-4" noValidate>
           <div>
             <label htmlFor="reg-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Full Name / పూర్తి పేరు
+              Full Name / పూర్తి పేరు *
             </label>
             <input
               id="reg-name"
               type="text"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (fieldErrors.name) setFieldErrors((p) => ({ ...p, name: undefined }));
+              }}
               placeholder="e.g. Karthik Sharma"
-              required
-              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-600"
+              aria-invalid={Boolean(fieldErrors.name)}
+              className={inputClass(fieldErrors.name)}
             />
+            {fieldErrors.name && (
+              <p role="alert" className="mt-1 text-xs font-medium text-red-600">
+                {fieldErrors.name}
+              </p>
+            )}
           </div>
 
           <div>
             <label htmlFor="reg-email" className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Email Address / ఇమెయిల్ చిరునామా
+              Email Address / ఇమెయిల్ చిరునామా *
             </label>
             <input
               id="reg-email"
               type="email"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (fieldErrors.email) setFieldErrors((p) => ({ ...p, email: undefined }));
+              }}
               placeholder="you@example.com"
-              required
-              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-600"
+              aria-invalid={Boolean(fieldErrors.email)}
+              className={inputClass(fieldErrors.email)}
             />
+            {fieldErrors.email && (
+              <p role="alert" className="mt-1 text-xs font-medium text-red-600">
+                {fieldErrors.email}
+              </p>
+            )}
           </div>
 
           <div>
             <label htmlFor="reg-phone" className="block text-xs font-semibold text-slate-700 mb-1.5">
-              10-Digit Mobile Number / 10 అంకెల మొబైల్ నంబర్
+              10-Digit Mobile Number / 10 అంకెల మొబైల్ నంబర్ *
             </label>
             <input
               id="reg-phone"
               type="tel"
               inputMode="numeric"
               value={phone}
-              onChange={(e) => setPhone(e.target.value)}
+              onChange={(e) => {
+                setPhone(e.target.value);
+                if (fieldErrors.phone) setFieldErrors((p) => ({ ...p, phone: undefined }));
+              }}
               placeholder="9876543210"
-              required
-              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm font-mono-tabular text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-600"
+              aria-invalid={Boolean(fieldErrors.phone)}
+              className={`${inputClass(fieldErrors.phone)} font-mono-tabular`}
             />
+            {fieldErrors.phone && (
+              <p role="alert" className="mt-1 text-xs font-medium text-red-600">
+                {fieldErrors.phone}
+              </p>
+            )}
           </div>
 
           <div>
-            <label
-              htmlFor="reg-password"
-              className="block text-xs font-semibold text-slate-700 mb-1.5"
-            >
-              Password (min. 6 characters) / పాస్‌వర్డ్
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label htmlFor="reg-password" className="block text-xs font-semibold text-slate-700">
+                Password (min. 8 characters) / పాస్‌వర్డ్ *
+              </label>
+              <span
+                className={`text-[11px] font-mono-tabular ${
+                  password.length >= 8 ? 'text-emerald-700 font-semibold' : 'text-slate-400'
+                }`}
+              >
+                {password.length} / 8+
+              </span>
+            </div>
             <PasswordInput
               id="reg-password"
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Create a secure password"
-              required
-              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-600"
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (fieldErrors.password) setFieldErrors((p) => ({ ...p, password: undefined }));
+              }}
+              placeholder="Create a secure password (min 8 characters)"
+              aria-invalid={Boolean(fieldErrors.password)}
+              className={inputClass(fieldErrors.password)}
             />
+            {fieldErrors.password && (
+              <p role="alert" className="mt-1 text-xs font-medium text-red-600">
+                {fieldErrors.password}
+              </p>
+            )}
           </div>
 
           {error && (

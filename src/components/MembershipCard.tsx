@@ -110,7 +110,7 @@ export function MembershipCard({
     } else {
       ctx.fillStyle = '#0891B2';
       ctx.font = 'bold 28px sans-serif';
-      ctx.fillText('SSR Technologies', ox + 60, oy + 84);
+      ctx.fillText('SSR TechHub', ox + 60, oy + 84);
     }
 
     ctx.fillStyle = '#22D3EE';
@@ -245,7 +245,7 @@ export function MembershipCard({
 
     const lines = [
       '1. Includes 30 Free Computer Lab usage hours for practical sessions.',
-      '2. Entitles holder to a 10% discount on all SSR Technologies course fees.',
+      '2. Entitles holder to a 10% discount on all SSR TechHub course fees.',
       '3. Courses are not free with this pass; 10% discount applies at enrollment.',
       '4. Present this card or sequential ID at the SSR Computer Lab reception.',
       '5. Non-transferable. Valid for 12 months from date of issue.',
@@ -446,7 +446,7 @@ export function MembershipCard({
               <span className="font-mono-tabular text-xs font-semibold text-cyan-400">
                 AUTHORIZED COMPUTER LAB PASS · {membership.membershipCode}
               </span>
-              <span className="text-xs text-slate-400">SSR Technologies</span>
+              <span className="text-xs text-slate-400">SSR TechHub</span>
             </div>
             <div className="p-5 sm:p-6 space-y-4 flex-1 flex flex-col justify-between">
               <div>
@@ -455,7 +455,7 @@ export function MembershipCard({
                 </h4>
                 <ul className="space-y-1 text-xs text-slate-300 leading-relaxed">
                   <li>1. Includes 30 Free Computer Lab usage hours for supervised or open practice.</li>
-                  <li>2. Grants a 10% fee discount on all SSR Technologies course enrollments.</li>
+                  <li>2. Grants a 10% fee discount on all SSR TechHub course enrollments.</li>
                   <li>3. Courses are not free with membership; 10% discount applies at checkout.</li>
                   <li>4. Present this card or sequential ID at the Computer Lab desk.</li>
                   <li>5. Non-transferable pass valid for 12 months from date of issue.</li>

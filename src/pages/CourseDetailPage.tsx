@@ -1,9 +1,20 @@
-import { ArrowLeft, CheckCircle2, CheckSquare, Clock, Monitor, Square } from 'lucide-react';
+import {
+  ArrowLeft,
+  Award,
+  CheckCircle2,
+  CheckSquare,
+  ClipboardCheck,
+  Clock,
+  Lock,
+  Monitor,
+  Square,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { ModuleTestModal } from '../components/ModuleTestModal';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
-import { formatDateShort, formatINR } from '../lib/i18n';
-import type { Course } from '../types';
+import { formatDateShort, formatINR, LEVEL_BADGE_CLASSES } from '../lib/i18n';
+import type { Course, ModuleTestAttemptSummary } from '../types';
 
 interface CourseDetailPageProps {
   slug: string;
@@ -16,6 +27,10 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [updatingProgress, setUpdatingProgress] = useState(false);
+  const [activeTestModule, setActiveTestModule] = useState<{
+    index: number;
+    title: string;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -44,13 +59,13 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
     };
   }, [slug, user?.id, onNavigate]);
 
-  const toggleChapterComplete = async (chapterIdx: number) => {
+  const toggleModuleComplete = async (moduleIdx: number) => {
     if (!course?.enrollment) return;
     const current = course.enrollment.completedModules;
-    const exists = current.includes(chapterIdx);
+    const exists = current.includes(moduleIdx);
     const nextCompleted = exists
-      ? current.filter((i) => i !== chapterIdx)
-      : [...current, chapterIdx].sort((a, b) => a - b);
+      ? current.filter((i) => i !== moduleIdx)
+      : [...current, moduleIdx].sort((a, b) => a - b);
 
     setUpdatingProgress(true);
     try {
@@ -106,11 +121,20 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
     );
   }
 
-  const totalChapters = course.totalChapters ?? course.syllabus.length;
+  const totalModules = course.totalChapters ?? course.syllabus.length;
   const totalTopics =
     course.totalTopics ??
-    course.syllabus.reduce((sum, ch) => sum + (Array.isArray(ch.topics) ? ch.topics.length : 0), 0);
+    course.syllabus.reduce((sum, mod) => sum + (Array.isArray(mod.topics) ? mod.topics.length : 0), 0);
   const enrollment = course.enrollment;
+  const attempts = course.moduleTestAttempts ?? [];
+  const attemptByIndex = new Map<number, ModuleTestAttemptSummary>(
+    attempts.map((a) => [a.moduleIndex, a])
+  );
+  const completedCount = enrollment?.completedModules.length ?? 0;
+  const avgScorePct =
+    attempts.length > 0
+      ? Math.round(attempts.reduce((s, a) => s + a.percentage, 0) / attempts.length)
+      : null;
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 space-y-8">
@@ -152,7 +176,7 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
               </span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">
-                {totalChapters} Chapters · {totalTopics} Topics
+                {totalModules} Modules · {totalTopics} Topics
               </span>
             </div>
 
@@ -163,7 +187,7 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
             <p className="text-base text-slate-600 leading-relaxed">{course.description}</p>
           </div>
 
-          {/* Enrollment & Progress Summary Sidebar */}
+          {/* Enrollment, Modules & Test Summary Sidebar */}
           <div className="lg:col-span-4 rounded-xl bg-slate-900 text-white p-6 space-y-4">
             {enrollment ? (
               <>
@@ -178,6 +202,27 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
                     className="h-full bg-cyan-500 rounded-full transition-all"
                     style={{ width: `${enrollment.progressPct}%` }}
                   />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-2 text-center">
+                  <div className="rounded-lg bg-slate-800/80 px-2 py-2">
+                    <p className="font-mono-tabular text-sm font-bold text-white">
+                      {completedCount}/{totalModules}
+                    </p>
+                    <p className="text-[10px] text-slate-400">Modules</p>
+                  </div>
+                  <div className="rounded-lg bg-slate-800/80 px-2 py-2">
+                    <p className="font-mono-tabular text-sm font-bold text-cyan-400">
+                      {attempts.length}/{totalModules}
+                    </p>
+                    <p className="text-[10px] text-slate-400">Tests Done</p>
+                  </div>
+                  <div className="rounded-lg bg-slate-800/80 px-2 py-2">
+                    <p className="font-mono-tabular text-sm font-bold text-emerald-400">
+                      {avgScorePct !== null ? `${avgScorePct}%` : '—'}
+                    </p>
+                    <p className="text-[10px] text-slate-400">Avg Score</p>
+                  </div>
                 </div>
 
                 <div className="pt-3 border-t border-slate-800 space-y-1.5 text-xs">
@@ -205,7 +250,8 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
               <div className="space-y-2 text-xs">
                 <p className="text-cyan-400 font-semibold">Administrator Syllabus Preview</p>
                 <p className="text-slate-300 leading-relaxed">
-                  All {totalChapters} chapters and {totalTopics} topics are unlocked for review.
+                  All {totalModules} Beginner-to-Capstone modules, {totalTopics} topics, and module
+                  tests are unlocked for review.
                 </p>
                 <p className="font-mono-tabular text-lg font-bold text-white pt-1">
                   Fee: {formatINR(course.fee)}
@@ -216,12 +262,17 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
         </div>
       </div>
 
-      {/* Full Unlocked Chapters & Topics */}
+      {/* Full Unlocked Modules (Beginner to Advanced) + Single-Attempt Tests */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
-            Course Syllabus — Chapters &amp; Topics
-          </h2>
+          <div>
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+              Course Modules — Beginner to Advanced
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Every module includes 5 core topics and a single-attempt 5-question assessment.
+            </p>
+          </div>
           <span className="text-xs text-slate-500 inline-flex items-center gap-1.5">
             <Monitor className="h-3.5 w-3.5 text-cyan-700" />
             Computer Lab Practice Included
@@ -229,20 +280,34 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
         </div>
 
         <div className="space-y-4">
-          {course.syllabus.map((chapter, idx) => {
+          {course.syllabus.map((mod, idx) => {
             const isCompleted = enrollment?.completedModules.includes(idx) ?? false;
+            const attempt = attemptByIndex.get(idx);
+            const levelClass =
+              (mod.level && LEVEL_BADGE_CLASSES[mod.level]) ||
+              'bg-slate-100 text-slate-700 border-slate-200';
+
             return (
               <div
                 key={idx}
                 className="rounded-xl border border-slate-200 bg-white overflow-hidden"
               >
                 <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <h3 className="font-display text-base font-bold text-slate-900">
-                      {chapter.title}
-                    </h3>
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {mod.level && (
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${levelClass}`}
+                        >
+                          {mod.level}
+                        </span>
+                      )}
+                      <h3 className="font-display text-base font-bold text-slate-900">
+                        {mod.title}
+                      </h3>
+                    </div>
                     <p className="text-xs text-slate-500 font-mono-tabular">
-                      {chapter.topics.length} Topics · {chapter.hours}
+                      {mod.topics.length} Topics · {mod.hours} · 5-MCQ Module Test (1 Attempt)
                     </p>
                   </div>
 
@@ -250,7 +315,7 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
                     <button
                       type="button"
                       disabled={updatingProgress}
-                      onClick={() => toggleChapterComplete(idx)}
+                      onClick={() => toggleModuleComplete(idx)}
                       className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
                         isCompleted
                           ? 'border-cyan-600 bg-cyan-50 text-cyan-800'
@@ -268,7 +333,7 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
                 </div>
 
                 <ul className="p-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {chapter.topics.map((topic, tIdx) => (
+                  {mod.topics.map((topic, tIdx) => (
                     <li
                       key={tIdx}
                       className="flex items-start gap-2.5 text-sm text-slate-700"
@@ -278,11 +343,105 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
                     </li>
                   ))}
                 </ul>
+
+                {/* Module Test Action Bar (Enrolled Students Only) */}
+                {enrollment && (
+                  <div className="px-6 py-3.5 bg-slate-50/70 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                    {attempt ? (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <Award
+                            className={`h-4 w-4 shrink-0 ${
+                              attempt.passed ? 'text-emerald-600' : 'text-amber-600'
+                            }`}
+                          />
+                          <span className="font-semibold text-slate-900">
+                            Test Attempted (Locked):
+                          </span>
+                          <span className="font-mono-tabular font-bold text-slate-900">
+                            {attempt.score}/{attempt.totalQuestions} ({attempt.percentage}%)
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                              attempt.passed
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {attempt.passed ? 'Passed' : 'Needs Review'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTestModule({ index: idx, title: mod.title })}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-100 transition-colors"
+                        >
+                          <ClipboardCheck className="h-3.5 w-3.5 text-cyan-700" />
+                          <span>View Result &amp; Review</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex items-center gap-2 text-xs text-slate-600">
+                          <Lock className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                          <span>
+                            Module Assessment · <strong>5 MCQs</strong> · Single attempt only
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTestModule({ index: idx, title: mod.title })}
+                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-cyan-700 text-white text-xs font-semibold hover:bg-cyan-800 transition-colors"
+                        >
+                          <ClipboardCheck className="h-3.5 w-3.5" />
+                          <span>Start Module Test (1 Attempt)</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
       </section>
+
+      {activeTestModule && (
+        <ModuleTestModal
+          courseSlug={course.slug}
+          moduleIndex={activeTestModule.index}
+          moduleTitle={activeTestModule.title}
+          onClose={() => setActiveTestModule(null)}
+          onSubmitted={({ attempt, completedModules, progressPct }) => {
+            setCourse((prev) => {
+              if (!prev) return prev;
+              const existingAttempts = prev.moduleTestAttempts ?? [];
+              const nextAttempts = [
+                ...existingAttempts.filter((a) => a.moduleIndex !== attempt.moduleIndex),
+                {
+                  moduleIndex: attempt.moduleIndex,
+                  score: attempt.score,
+                  totalQuestions: attempt.totalQuestions,
+                  percentage: attempt.percentage,
+                  passed: attempt.passed,
+                  submittedAt: attempt.submittedAt,
+                },
+              ].sort((a, b) => a.moduleIndex - b.moduleIndex);
+              return {
+                ...prev,
+                moduleTestAttempts: nextAttempts,
+                enrollment: prev.enrollment
+                  ? {
+                      ...prev.enrollment,
+                      completedModules,
+                      progressPct,
+                    }
+                  : prev.enrollment,
+              };
+            });
+          }}
+        />
+      )}
     </div>
   );
 }

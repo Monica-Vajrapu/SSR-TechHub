@@ -126,11 +126,25 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
     e.preventDefault();
     setStudentError(null);
 
-    if (!studentIdentifier.trim()) {
-      setStudentError(UI_ERRORS.IDENTIFIER_REQUIRED);
+    const identifier = studentIdentifier.trim();
+    if (!identifier) {
+      setStudentError(UI_ERRORS.FIELD_REQUIRED + ' ' + UI_ERRORS.IDENTIFIER_REQUIRED);
+      return;
+    }
+    if (identifier.includes('@')) {
+      if (!isValidEmail(identifier)) {
+        setStudentError(UI_ERRORS.EMAIL_INVALID);
+        return;
+      }
+    } else if (!isValidPhone(identifier)) {
+      setStudentError(UI_ERRORS.PHONE_INVALID);
       return;
     }
     if (!studentPassword) {
+      setStudentError(UI_ERRORS.FIELD_REQUIRED);
+      return;
+    }
+    if (studentPassword.length < 8) {
       setStudentError(UI_ERRORS.PASSWORD_WEAK);
       return;
     }
@@ -145,13 +159,16 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
       }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({
-          identifier: studentIdentifier.trim(),
+          identifier,
           password: studentPassword,
         }),
       });
 
-      // Show post-login offer screen: "Buy Computer Lab Membership (₹500)?"
-      setSession(res.token, res.user, res.membership, true);
+      // Immediately redirect authenticated student to Dashboard (or intended course route)
+      setSession(res.token, res.user, res.membership, false);
+      const safeTarget =
+        nextPath.startsWith('/courses/') || nextPath === '/student' ? nextPath : '/student';
+      onNavigate(safeTarget);
     } catch (err) {
       setStudentError(err instanceof Error ? err.message : 'Login failed.');
     } finally {
@@ -174,11 +191,11 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
         setAdminError(`Administrator email must be ${officialAdminEmail}.`);
         return;
       }
-      if (!isValidPhone(cleanPhone)) {
+      if (!isValidPhone(adminPhone)) {
         setAdminError(UI_ERRORS.PHONE_INVALID);
         return;
       }
-      if (adminPassword.length < 6) {
+      if (adminPassword.length < 8) {
         setAdminError(UI_ERRORS.PASSWORD_WEAK);
         return;
       }
@@ -227,6 +244,10 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
       return;
     }
     if (!adminPassword) {
+      setAdminError(UI_ERRORS.FIELD_REQUIRED);
+      return;
+    }
+    if (adminPassword.length < 8) {
       setAdminError(UI_ERRORS.PASSWORD_WEAK);
       return;
     }
@@ -289,7 +310,7 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
       setForgotError('Please enter the 6-digit OTP sent to your mobile.');
       return;
     }
-    if (forgotNewPassword.length < 6) {
+    if (forgotNewPassword.length < 8) {
       setForgotError(UI_ERRORS.PASSWORD_WEAK);
       return;
     }
@@ -340,7 +361,7 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
       setForgotError('Please enter your Private Mobile Recovery Key (e.g. SSR-XXXX-XXXX-XXXX).');
       return;
     }
-    if (forgotNewPassword.length < 6) {
+    if (forgotNewPassword.length < 8) {
       setForgotError(UI_ERRORS.PASSWORD_WEAK);
       return;
     }
@@ -449,7 +470,7 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                     Buy Computer Lab Membership (₹500)?
                   </h1>
                   <p className="text-sm text-slate-600 leading-relaxed">
-                    Unlock your official SSR Technologies Computer Lab Membership Card right now, or
+                    Unlock your official SSR TechHub Computer Lab Membership Card right now, or
                     skip to your Student Dashboard.
                   </p>
                 </div>
@@ -526,7 +547,7 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
         <div className="space-y-2">
           <BrandLogo size="md" />
           <h1 className="font-display text-2xl font-bold text-slate-900 pt-2">
-            Sign In to SSR Technologies
+            Sign In to SSR TechHub
           </h1>
           <p className="text-sm text-slate-600">
             Select your account role to continue.
@@ -693,7 +714,7 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
 
                 <a
                   href={`https://wa.me/91${recoveryBackupCard.phone}?text=${encodeURIComponent(
-                    `SSR Technologies Admin (${officialAdminEmail}) Mobile Recovery Key: ${recoveryBackupCard.key} — Keep this private.`
+                    `SSR TechHub Admin (${officialAdminEmail}) Mobile Recovery Key: ${recoveryBackupCard.key} — Keep this private.`
                   )}`}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -804,7 +825,7 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                         htmlFor="rec-new-pass"
                         className="block text-xs font-semibold text-slate-700 mb-1.5"
                       >
-                        New Password (min 6 chars) / కొత్త పాస్‌వర్డ్
+                        New Password (min 8 chars) / కొత్త పాస్‌వర్డ్
                       </label>
                       <PasswordInput
                         id="rec-new-pass"
@@ -932,7 +953,7 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                         htmlFor="forgot-new-pass"
                         className="block text-xs font-semibold text-slate-700 mb-1.5"
                       >
-                        New Password (min 6 chars) / కొత్త పాస్‌వర్డ్
+                        New Password (min 8 chars) / కొత్త పాస్‌వర్డ్
                       </label>
                       <PasswordInput
                         id="forgot-new-pass"
@@ -1101,7 +1122,7 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                     onChange={(e) => setAdminPassword(e.target.value)}
                     placeholder={
                       adminSetupRequired
-                        ? 'Create strong password (min 6 chars)'
+                        ? 'Create strong password (min 8 chars)'
                         : 'Enter administrator password'
                     }
                     autoComplete={adminSetupRequired ? 'new-password' : 'current-password'}

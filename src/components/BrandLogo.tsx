@@ -10,28 +10,28 @@ interface BrandLogoProps {
 export function BrandLogo({ size = 'md', onDark = false }: BrandLogoProps) {
   const [imgError, setImgError] = useState(false);
 
-  const heightClass =
-    size === 'sm' ? 'h-9' : size === 'lg' ? 'h-14' : 'h-11';
+  const heightClass = size === 'sm' ? 'h-8' : size === 'lg' ? 'h-12' : 'h-10';
+  const textClass =
+    size === 'sm' ? 'text-base' : size === 'lg' ? 'text-2xl' : 'text-lg';
 
   return (
     <span
-      className={`inline-flex items-center whitespace-nowrap shrink-0 ${
+      className={`inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 ${
         onDark ? 'bg-white rounded-lg px-2.5 py-1 shadow-xs' : ''
       }`}
     >
-      {!imgError ? (
+      {!imgError && (
         <img
           src={SSR_LOGO_URL}
-          alt="SSR Technologies"
+          alt="SSR TechHub"
           referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
-          className={`${heightClass} w-auto object-contain`}
+          className={`${heightClass} w-auto object-contain rounded`}
         />
-      ) : (
-        <span className="font-display text-lg font-bold tracking-tight text-cyan-700">
-          SSR <span className="text-slate-900 font-semibold">Technologies</span>
-        </span>
       )}
+      <span className={`font-display ${textClass} font-extrabold tracking-tight text-slate-900`}>
+        SSR <span className="text-cyan-700">TechHub</span>
+      </span>
     </span>
   );
 }

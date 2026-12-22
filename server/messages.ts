@@ -16,12 +16,16 @@ export const MSG = {
     'దయచేసి సరైన ఇమెయిల్ చిరునామాను నమోదు చేయండి.'
   ),
   PHONE_INVALID: bi(
-    'Please enter a valid 10-digit mobile number.',
-    'దయచేసి సరైన 10 అంకెల మొబైల్ నంబర్‌ను నమోదు చేయండి.'
+    'Enter a valid 10-digit number.',
+    'సరైన 10 అంకెల మొబైల్ నంబర్‌ను నమోదు చేయండి.'
+  ),
+  FIELD_REQUIRED: bi(
+    'Please fill this field.',
+    'దయచేసి ఈ ఫీల్డ్‌ను పూరించండి.'
   ),
   PASSWORD_WEAK: bi(
-    'Password must be at least 6 characters long.',
-    'పాస్‌వర్డ్ కనీసం 6 అక్షరాలు ఉండాలి.'
+    'Password must be at least 8 characters long.',
+    'పాస్‌వర్డ్ కనీసం 8 అక్షరాలు ఉండాలి.'
   ),
   DUPLICATE_ACCOUNT: bi(
     'An account with this email or phone number already exists.',
@@ -150,6 +154,22 @@ export const MSG = {
   RECOVERY_KEY_INVALID: bi(
     'Invalid Mobile Number or Private Recovery Key. Please verify both and try again.',
     'మొబైల్ నంబర్ లేదా ప్రైవేట్ రికవరీ కీ తప్పుగా ఉంది. దయచేసి సరిచూసి మళ్ళీ ప్రయత్నించండి.'
+  ),
+  TEST_ALREADY_ATTEMPTED: bi(
+    'You have already attempted this module test. Each test can only be taken once.',
+    'ఈ మాడ్యూల్ టెస్ట్ ఇప్పటికే పూర్తి చేశారు. ఒక్కసారి మాత్రమే ప్రయత్నించవచ్చు.'
+  ),
+  TEST_ANSWERS_INVALID: bi(
+    'Please answer all 5 questions before submitting the test.',
+    'దయచేసి టెస్ట్ సమర్పించే ముందు అన్ని 5 ప్రశ్నలకు సమాధానం ఇవ్వండి.'
+  ),
+  NOT_ENROLLED: bi(
+    'Please complete course payment first to unlock modules and tests.',
+    'మాడ్యూల్స్ మరియు టెస్ట్‌లు ఓపెన్ చేయడానికి ముందుగా కోర్సు చెల్లింపు పూర్తి చేయండి.'
+  ),
+  MODULE_NOT_FOUND: bi(
+    'Requested module was not found.',
+    'కోరిన మాడ్యూల్ కనుగొనబడలేదు.'
   ),
   SERVER_ERROR: bi(
     'An unexpected server error occurred. Please try again.',

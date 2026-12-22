@@ -338,6 +338,41 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
                   />
                 </div>
 
+                {/* Modules & Test Score Snapshot */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700 font-mono-tabular">
+                    <span>
+                      Modules:{' '}
+                      <strong className="text-slate-900">
+                        {enr.completedModules.length}/{enr.syllabus.length}
+                      </strong>
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span>
+                      Tests:{' '}
+                      <strong className="text-cyan-700">
+                        {enr.testsAttempted ?? 0}/{enr.syllabus.length}
+                      </strong>
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span>
+                      Avg Score:{' '}
+                      <strong className="text-emerald-700">
+                        {enr.avgTestScorePct !== null && enr.avgTestScorePct !== undefined
+                          ? `${enr.avgTestScorePct}%`
+                          : '—'}
+                      </strong>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(`/courses/${enr.courseSlug}`)}
+                    className="px-3 py-1 rounded-md bg-cyan-700 text-white font-semibold hover:bg-cyan-800 transition-colors"
+                  >
+                    Open Modules &amp; Tests
+                  </button>
+                </div>
+
                 {/* Fee Breakdown */}
                 <div className="grid grid-cols-3 gap-3 py-3 border-y border-slate-100 text-xs">
                   <div>
@@ -368,6 +403,9 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
                   <div className="space-y-1.5">
                     {enr.syllabus.map((mod, mIdx) => {
                       const done = enr.completedModules.includes(mIdx);
+                      const modAttempt = enr.moduleTestAttempts?.find(
+                        (a) => a.moduleIndex === mIdx
+                      );
                       return (
                         <button
                           key={mIdx}
@@ -390,8 +428,21 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
                               {mod.title}
                             </span>
                           </span>
-                          <span className="font-mono-tabular text-[11px] text-slate-400 shrink-0">
-                            {mod.hours}
+                          <span className="flex items-center gap-2 shrink-0">
+                            {modAttempt && (
+                              <span
+                                className={`font-mono-tabular px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  modAttempt.passed
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {modAttempt.score}/{modAttempt.totalQuestions}
+                              </span>
+                            )}
+                            <span className="font-mono-tabular text-[11px] text-slate-400">
+                              {mod.hours}
+                            </span>
                           </span>
                         </button>
                       );

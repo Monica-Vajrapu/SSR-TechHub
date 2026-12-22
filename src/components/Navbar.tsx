@@ -1,5 +1,5 @@
 import { Menu, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { BrandLogo } from './BrandLogo';
 
@@ -8,13 +8,85 @@ interface NavbarProps {
   onNavigate: (path: string) => void;
 }
 
+type HomeSection = 'home' | 'courses' | 'membership';
+
 export function Navbar({ currentPath, onNavigate }: NavbarProps) {
   const { user, logout } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [activeHomeSection, setActiveHomeSection] = useState<HomeSection>(() => {
+    if (window.location.hash === '#computer-lab') return 'membership';
+    if (window.location.hash === '#course-catalog') return 'courses';
+    return 'home';
+  });
+
+  // Track active section on the home page so Home, Courses, and Membership Card show accurate underlines
+  useEffect(() => {
+    if (currentPath !== '/') return;
+
+    const updateFromHash = () => {
+      if (window.location.hash === '#computer-lab') {
+        setActiveHomeSection('membership');
+      } else if (window.location.hash === '#course-catalog') {
+        setActiveHomeSection('courses');
+      } else {
+        setActiveHomeSection('home');
+      }
+    };
+    updateFromHash();
+
+    const handleScroll = () => {
+      const labEl = document.getElementById('computer-lab');
+      const coursesEl = document.getElementById('course-catalog');
+      const threshold = window.innerHeight * 0.42;
+
+      if (labEl) {
+        const labRect = labEl.getBoundingClientRect();
+        if (labRect.top <= threshold && labRect.bottom >= 120) {
+          setActiveHomeSection('membership');
+          return;
+        }
+      }
+      if (coursesEl) {
+        const coursesRect = coursesEl.getBoundingClientRect();
+        if (coursesRect.top <= threshold && coursesRect.bottom >= 120) {
+          setActiveHomeSection('courses');
+          return;
+        }
+      }
+      setActiveHomeSection('home');
+    };
+
+    window.addEventListener('hashchange', updateFromHash);
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    handleScroll();
+
+    return () => {
+      window.removeEventListener('hashchange', updateFromHash);
+      window.removeEventListener('scroll', handleScroll);
+    };
+  }, [currentPath]);
 
   const go = (path: string) => {
     setMobileOpen(false);
+    if (path === '/') {
+      setActiveHomeSection('home');
+    } else if (path === '/#course-catalog') {
+      setActiveHomeSection('courses');
+    } else if (path === '/#computer-lab') {
+      setActiveHomeSection('membership');
+    }
     onNavigate(path);
+  };
+
+  const scrollToHomeSection = (section: HomeSection, id: string) => {
+    setMobileOpen(false);
+    setActiveHomeSection(section);
+    if (currentPath === '/') {
+      window.history.replaceState({}, '', `/#${id}`);
+      document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+    } else {
+      onNavigate(`/#${id}`);
+    }
   };
 
   const handlePrimaryAction = async () => {
@@ -24,6 +96,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
       return;
     }
     await logout();
+    setActiveHomeSection('home');
     onNavigate('/');
   };
 
@@ -33,6 +106,12 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
         ? 'text-cyan-700 underline underline-offset-8 decoration-2'
         : 'text-slate-600 hover:text-slate-900'
     }`;
+
+  const isHomeActive = currentPath === '/' && activeHomeSection === 'home';
+  const isCoursesActive =
+    currentPath.startsWith('/courses/') ||
+    (currentPath === '/' && activeHomeSection === 'courses');
+  const isMembershipActive = currentPath === '/' && activeHomeSection === 'membership';
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200">
@@ -51,20 +130,21 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
           <button
             type="button"
             onClick={() => go('/')}
-            className={linkClass(currentPath === '/' || currentPath.startsWith('/courses/'))}
+            className={linkClass(isHomeActive)}
+          >
+            Home
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToHomeSection('courses', 'course-catalog')}
+            className={linkClass(isCoursesActive)}
           >
             Courses
           </button>
           <button
             type="button"
-            onClick={() => {
-              if (currentPath === '/') {
-                document.getElementById('computer-lab')?.scrollIntoView({ behavior: 'smooth' });
-              } else {
-                go('/#computer-lab');
-              }
-            }}
-            className={linkClass(false)}
+            onClick={() => scrollToHomeSection('membership', 'computer-lab')}
+            className={linkClass(isMembershipActive)}
           >
             Membership Card
           </button>
@@ -136,14 +216,33 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
           <button
             type="button"
             onClick={() => go('/')}
-            className="block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50"
+            className={`block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium ${
+              isHomeActive
+                ? 'text-cyan-700 bg-cyan-50 underline underline-offset-4'
+                : 'text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Home
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToHomeSection('courses', 'course-catalog')}
+            className={`block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium ${
+              isCoursesActive
+                ? 'text-cyan-700 bg-cyan-50 underline underline-offset-4'
+                : 'text-slate-700 hover:bg-slate-50'
+            }`}
           >
             Courses
           </button>
           <button
             type="button"
-            onClick={() => go('/#computer-lab')}
-            className="block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50"
+            onClick={() => scrollToHomeSection('membership', 'computer-lab')}
+            className={`block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium ${
+              isMembershipActive
+                ? 'text-cyan-700 bg-cyan-50 underline underline-offset-4'
+                : 'text-slate-700 hover:bg-slate-50'
+            }`}
           >
             Membership Card
           </button>
@@ -152,14 +251,22 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
               <button
                 type="button"
                 onClick={() => go('/register')}
-                className="block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50"
+                className={`block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium ${
+                  currentPath === '/register'
+                    ? 'text-cyan-700 bg-cyan-50'
+                    : 'text-slate-700 hover:bg-slate-50'
+                }`}
               >
                 Register (Online Student)
               </button>
               <button
                 type="button"
                 onClick={() => go('/login')}
-                className="block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50"
+                className={`block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium ${
+                  currentPath === '/login'
+                    ? 'text-cyan-700 bg-cyan-50'
+                    : 'text-slate-700 hover:bg-slate-50'
+                }`}
               >
                 Login
               </button>

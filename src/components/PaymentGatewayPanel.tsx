@@ -38,6 +38,11 @@ interface PaymentGatewayPanelProps {
   studentEmail?: string | null;
   studentPhone?: string | null;
   onVerifiedPaid: (result: PaymentVerifiedResult) => void;
+  onUtrSubmitted?: (result: {
+    orderRef: string;
+    utrReference: string;
+    payableAmount: number;
+  }) => void;
 }
 
 type PayMethod = 'qr' | 'upi' | 'netbanking' | 'card';
@@ -67,6 +72,7 @@ export function PaymentGatewayPanel({
   studentEmail,
   studentPhone,
   onVerifiedPaid,
+  onUtrSubmitted,
 }: PaymentGatewayPanelProps) {
   const [config, setConfig] = useState<PaymentGatewayConfig | null>(null);
   const [existingOrders, setExistingOrders] = useState<PaymentOrderRecord[]>([]);
@@ -243,6 +249,15 @@ export function PaymentGatewayPanel({
     if (!activeOrder) return;
     setError(null);
     setStatusMessage(null);
+    const cleanUtr = utrInput.trim();
+    if (!cleanUtr) {
+      setError('Please fill this field — enter your 12-digit Bank UTR / UPI Reference number.');
+      return;
+    }
+    if (cleanUtr.length < 10 || cleanUtr.length > 24) {
+      setError('Enter a valid 10 to 24 character Bank UTR / UPI Reference number.');
+      return;
+    }
     setSubmittingUtr(true);
 
     try {
@@ -255,7 +270,7 @@ export function PaymentGatewayPanel({
         method: 'POST',
         body: JSON.stringify({
           orderRef: activeOrder.orderRef,
-          utrReference: utrInput.trim(),
+          utrReference: cleanUtr,
           payerNote: payerNote.trim(),
         }),
       });
@@ -263,10 +278,16 @@ export function PaymentGatewayPanel({
         res.message ||
           'UTR submitted! Awaiting institute bank confirmation before unlocking access.'
       );
+      const submittedAmount = activeOrder.payableAmount;
       setActiveOrder(null);
       setUtrInput('');
       setPayerNote('');
       await loadGatewayAndOrders();
+      onUtrSubmitted?.({
+        orderRef: res.orderRef,
+        utrReference: res.utrReference,
+        payableAmount: submittedAmount,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to submit UTR.');
     } finally {

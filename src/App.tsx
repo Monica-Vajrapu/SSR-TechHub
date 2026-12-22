@@ -6,6 +6,7 @@ import { CourseDetailPage } from './pages/CourseDetailPage';
 import { CoursePaymentPage } from './pages/CoursePaymentPage';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
+import { PaymentSuccessPage } from './pages/PaymentSuccessPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { StudentDashboardPage } from './pages/StudentDashboardPage';
 
@@ -47,6 +48,15 @@ function AppRoutes() {
 
   const { pathname, search } = locationState;
 
+  // Redirect unauthenticated users trying to open /student or /admin directly to /login
+  useEffect(() => {
+    if (!user && (pathname === '/student' || pathname === '/admin')) {
+      const nextParam = encodeURIComponent(pathname);
+      window.history.replaceState({}, '', `/login?next=${nextParam}`);
+      setLocationState({ pathname: '/login', search: `next=${nextParam}` });
+    }
+  }, [user, pathname]);
+
   // Strict route separation: never render AdminDashboardPage for non-admins
   let page: React.ReactNode;
   if (pathname === '/') {
@@ -59,6 +69,8 @@ function AppRoutes() {
       const slug = decodeURIComponent(pathname.slice('/courses/'.length));
       page = <CourseDetailPage slug={slug} onNavigate={navigate} />;
     }
+  } else if (pathname === '/payment-success') {
+    page = <PaymentSuccessPage queryString={search} onNavigate={navigate} />;
   } else if (pathname === '/register') {
     page = <RegisterPage onNavigate={navigate} />;
   } else if (pathname === '/login') {
@@ -66,8 +78,10 @@ function AppRoutes() {
   } else if (pathname === '/student') {
     if (user?.role === 'student') {
       page = <StudentDashboardPage onNavigate={navigate} />;
+    } else if (user?.role === 'admin') {
+      page = <AdminDashboardPage onNavigate={navigate} />;
     } else {
-      page = <LoginPage queryString={search} onNavigate={navigate} />;
+      page = <LoginPage queryString={search || 'next=%2Fstudent'} onNavigate={navigate} />;
     }
   } else if (pathname === '/admin') {
     if (user?.role === 'admin') {
@@ -75,7 +89,7 @@ function AppRoutes() {
     } else if (user?.role === 'student') {
       page = <StudentDashboardPage onNavigate={navigate} />;
     } else {
-      page = <LoginPage queryString={search} onNavigate={navigate} />;
+      page = <LoginPage queryString={search || 'next=%2Fadmin'} onNavigate={navigate} />;
     }
   } else {
     page = <LandingPage onNavigate={navigate} />;

@@ -12,6 +12,7 @@ import {
 } from './crypto.ts';
 import { generateNextMembershipCode, getDb, type SyllabusModule } from './db.ts';
 import { MSG, bi } from './messages.ts';
+import { getModuleQuiz, MODULE_LEVELS, type QuizQuestion } from './moduleQuizzes.ts';
 
 interface AuthenticatedRequest extends Request {
   auth?: TokenPayload;
@@ -123,11 +124,13 @@ function normalizeRecoveryKey(raw: string): string {
 }
 
 function isValidEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+  return /^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/.test(email.trim());
 }
 
 function normalizePhone(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
+  const trimmed = raw.trim();
+  if (/[a-zA-Z]/.test(trimmed)) return '';
+  const digits = trimmed.replace(/\D/g, '');
   if (digits.length === 12 && digits.startsWith('91')) {
     return digits.slice(2);
   }
@@ -519,14 +522,40 @@ function resolveOptionalAuth(req: Request): TokenPayload | null {
 }
 
 function summarizeSyllabus(syllabus: SyllabusModule[]) {
-  const chapterPreviews = syllabus.map((ch) => ({
+  const chapterPreviews = syllabus.map((ch, idx) => ({
     title: ch.title,
+    level: ch.level || MODULE_LEVELS[idx] || 'Intermediate',
     hours: ch.hours,
     topicCount: Array.isArray(ch.topics) ? ch.topics.length : 0,
   }));
   const totalChapters = chapterPreviews.length;
   const totalTopics = chapterPreviews.reduce((sum, ch) => sum + ch.topicCount, 0);
   return { chapterPreviews, totalChapters, totalTopics };
+}
+
+function buildQuizReview(questions: QuizQuestion[], answers: number[]) {
+  return questions.map((q, idx) => {
+    const selectedIndex = Number.isInteger(answers[idx]) ? answers[idx] : -1;
+    const isCorrect = selectedIndex === q.correctIndex;
+    return {
+      index: idx,
+      question: q.question,
+      options: q.options,
+      selectedIndex,
+      correctIndex: q.correctIndex,
+      isCorrect,
+      explanation: q.explanation,
+    };
+  });
+}
+
+function parseAnswersArray(jsonStr: string): number[] {
+  try {
+    const parsed = JSON.parse(jsonStr);
+    return Array.isArray(parsed) ? parsed.map((v) => Number(v)) : [];
+  } catch {
+    return [];
+  }
 }
 
 export function createApp(): express.Express {
@@ -692,6 +721,15 @@ export function createApp(): express.Express {
       enrolledAt: string;
     } | null = null;
 
+    let moduleTestAttempts: Array<{
+      moduleIndex: number;
+      score: number;
+      totalQuestions: number;
+      percentage: number;
+      passed: boolean;
+      submittedAt: string;
+    }> = [];
+
     if (auth?.role === 'student') {
       const enr = db
         .prepare(
@@ -721,6 +759,29 @@ export function createApp(): express.Express {
           completedModules: parseCompletedModules(enr.completed_modules_json),
           enrolledAt: enr.enrolled_at,
         };
+        const attemptRows = db
+          .prepare(
+            `SELECT module_index, score, total_questions, percentage, passed, submitted_at
+             FROM module_test_attempts
+             WHERE user_id = ? AND course_id = ?
+             ORDER BY module_index ASC`
+          )
+          .all(auth.userId, row.id) as Array<{
+          module_index: number;
+          score: number;
+          total_questions: number;
+          percentage: number;
+          passed: number;
+          submitted_at: string;
+        }>;
+        moduleTestAttempts = attemptRows.map((a) => ({
+          moduleIndex: a.module_index,
+          score: a.score,
+          totalQuestions: a.total_questions,
+          percentage: a.percentage,
+          passed: Boolean(a.passed),
+          submittedAt: a.submitted_at,
+        }));
       }
     }
 
@@ -733,12 +794,18 @@ export function createApp(): express.Express {
         fee: row.fee,
         duration: row.duration,
         mode: row.mode,
-        syllabus: enrolled ? parsed : [],
+        syllabus: enrolled
+          ? parsed.map((m, idx) => ({
+              ...m,
+              level: m.level || MODULE_LEVELS[idx] || 'Intermediate',
+            }))
+          : [],
         chapterPreviews,
         totalChapters,
         totalTopics,
         enrolled,
         enrollment: enrollmentData,
+        moduleTestAttempts,
         viewCount: row.view_count + 1,
         createdAt: row.created_at,
       },
@@ -767,7 +834,7 @@ export function createApp(): express.Express {
       res.status(400).json({ error: MSG.PHONE_INVALID });
       return;
     }
-    if (password.length < 6) {
+    if (password.length < 8) {
       res.status(400).json({ error: MSG.PASSWORD_WEAK });
       return;
     }
@@ -952,7 +1019,7 @@ export function createApp(): express.Express {
       res.status(400).json({ error: MSG.PHONE_INVALID });
       return;
     }
-    if (password.length < 6) {
+    if (password.length < 8) {
       res.status(400).json({ error: MSG.PASSWORD_WEAK });
       return;
     }
@@ -1216,7 +1283,7 @@ export function createApp(): express.Express {
       res.status(400).json({ error: MSG.OTP_INVALID_OR_EXPIRED });
       return;
     }
-    if (newPassword.length < 6) {
+    if (newPassword.length < 8) {
       res.status(400).json({ error: MSG.PASSWORD_WEAK });
       return;
     }
@@ -1322,7 +1389,7 @@ export function createApp(): express.Express {
       res.status(400).json({ error: MSG.RECOVERY_KEY_INVALID });
       return;
     }
-    if (newPassword.length < 6) {
+    if (newPassword.length < 8) {
       res.status(400).json({ error: MSG.PASSWORD_WEAK });
       return;
     }
@@ -1603,6 +1670,47 @@ export function createApp(): express.Express {
       created_at: string;
     }>;
 
+    const attemptRows = db
+      .prepare(
+        `SELECT course_id, module_index, score, total_questions, percentage, passed, submitted_at
+         FROM module_test_attempts
+         WHERE user_id = ?
+         ORDER BY course_id ASC, module_index ASC`
+      )
+      .all(userId) as Array<{
+      course_id: number;
+      module_index: number;
+      score: number;
+      total_questions: number;
+      percentage: number;
+      passed: number;
+      submitted_at: string;
+    }>;
+
+    const attemptsByCourse = new Map<
+      number,
+      Array<{
+        moduleIndex: number;
+        score: number;
+        totalQuestions: number;
+        percentage: number;
+        passed: boolean;
+        submittedAt: string;
+      }>
+    >();
+    for (const a of attemptRows) {
+      const list = attemptsByCourse.get(a.course_id) || [];
+      list.push({
+        moduleIndex: a.module_index,
+        score: a.score,
+        totalQuestions: a.total_questions,
+        percentage: a.percentage,
+        passed: Boolean(a.passed),
+        submittedAt: a.submitted_at,
+      });
+      attemptsByCourse.set(a.course_id, list);
+    }
+
     res.json({
       student: {
         id: student.id,
@@ -1612,21 +1720,38 @@ export function createApp(): express.Express {
         studentType: student.student_type,
         createdAt: student.created_at,
       },
-      enrollments: enrollments.map((e) => ({
-        id: e.id,
-        courseId: e.course_id,
-        courseSlug: e.slug,
-        courseName: e.course_name,
-        duration: e.duration,
-        mode: e.mode,
-        originalFee: e.original_fee,
-        discountAmount: e.discount_amount,
-        paidFee: e.paid_fee,
-        progressPct: e.progress_pct,
-        completedModules: parseCompletedModules(e.completed_modules_json),
-        syllabus: parseSyllabus(e.syllabus_json),
-        enrolledAt: e.enrolled_at,
-      })),
+      enrollments: enrollments.map((e) => {
+        const parsedSyl = parseSyllabus(e.syllabus_json).map((m, idx) => ({
+          ...m,
+          level: m.level || MODULE_LEVELS[idx] || 'Intermediate',
+        }));
+        const courseAttempts = attemptsByCourse.get(e.course_id) || [];
+        const avgTestScorePct =
+          courseAttempts.length > 0
+            ? Math.round(
+                courseAttempts.reduce((sum, item) => sum + item.percentage, 0) /
+                  courseAttempts.length
+              )
+            : null;
+        return {
+          id: e.id,
+          courseId: e.course_id,
+          courseSlug: e.slug,
+          courseName: e.course_name,
+          duration: e.duration,
+          mode: e.mode,
+          originalFee: e.original_fee,
+          discountAmount: e.discount_amount,
+          paidFee: e.paid_fee,
+          progressPct: e.progress_pct,
+          completedModules: parseCompletedModules(e.completed_modules_json),
+          syllabus: parsedSyl,
+          testsAttempted: courseAttempts.length,
+          avgTestScorePct,
+          moduleTestAttempts: courseAttempts,
+          enrolledAt: e.enrolled_at,
+        };
+      }),
       membership: membership
         ? {
             id: membership.id,
@@ -2256,6 +2381,244 @@ export function createApp(): express.Express {
   });
 
   // ==========================================
+  // SINGLE-ATTEMPT MODULE TEST ROUTES (STUDENT)
+  // ==========================================
+  app.get(
+    '/api/student/courses/:slug/modules/:moduleIndex/test',
+    requireStudent,
+    (req: AuthenticatedRequest, res) => {
+      const db = getDb();
+      const userId = req.auth!.userId;
+      const slug = String(req.params.slug || '').trim();
+      const moduleIndex = Number(req.params.moduleIndex);
+
+      if (!Number.isInteger(moduleIndex) || moduleIndex < 0) {
+        res.status(400).json({ error: MSG.MODULE_NOT_FOUND });
+        return;
+      }
+
+      const course = db
+        .prepare('SELECT id, slug, name, syllabus_json FROM courses WHERE slug = ?')
+        .get(slug) as
+        | { id: number; slug: string; name: string; syllabus_json: string }
+        | undefined;
+      if (!course) {
+        res.status(404).json({ error: MSG.COURSE_NOT_FOUND });
+        return;
+      }
+
+      const enrollment = db
+        .prepare('SELECT id FROM enrollments WHERE user_id = ? AND course_id = ?')
+        .get(userId, course.id) as { id: number } | undefined;
+      if (!enrollment) {
+        res.status(403).json({ error: MSG.NOT_ENROLLED });
+        return;
+      }
+
+      const syllabus = parseSyllabus(course.syllabus_json);
+      const moduleMeta = syllabus[moduleIndex];
+      if (!moduleMeta) {
+        res.status(404).json({ error: MSG.MODULE_NOT_FOUND });
+        return;
+      }
+
+      const level = moduleMeta.level || MODULE_LEVELS[moduleIndex] || 'Intermediate';
+      const quizQuestions = getModuleQuiz(course.slug, moduleIndex);
+
+      const existing = db
+        .prepare(
+          `SELECT score, total_questions, percentage, passed, answers_json, submitted_at
+           FROM module_test_attempts
+           WHERE user_id = ? AND course_id = ? AND module_index = ?`
+        )
+        .get(userId, course.id, moduleIndex) as
+        | {
+            score: number;
+            total_questions: number;
+            percentage: number;
+            passed: number;
+            answers_json: string;
+            submitted_at: string;
+          }
+        | undefined;
+
+      if (existing) {
+        const answers = parseAnswersArray(existing.answers_json);
+        res.json({
+          courseSlug: course.slug,
+          courseName: course.name,
+          moduleIndex,
+          moduleTitle: moduleMeta.title,
+          level,
+          passPct: 60,
+          alreadyAttempted: true,
+          attempt: {
+            moduleIndex,
+            score: existing.score,
+            totalQuestions: existing.total_questions,
+            percentage: existing.percentage,
+            passed: Boolean(existing.passed),
+            submittedAt: existing.submitted_at,
+            review: buildQuizReview(quizQuestions, answers),
+          },
+          questions: [],
+        });
+        return;
+      }
+
+      // Never leak correctIndex or explanation before submission
+      res.json({
+        courseSlug: course.slug,
+        courseName: course.name,
+        moduleIndex,
+        moduleTitle: moduleMeta.title,
+        level,
+        passPct: 60,
+        alreadyAttempted: false,
+        attempt: null,
+        questions: quizQuestions.map((q, idx) => ({
+          index: idx,
+          question: q.question,
+          options: q.options,
+        })),
+      });
+    }
+  );
+
+  app.post(
+    '/api/student/courses/:slug/modules/:moduleIndex/test',
+    requireStudent,
+    (req: AuthenticatedRequest, res) => {
+      const db = getDb();
+      const userId = req.auth!.userId;
+      const slug = String(req.params.slug || '').trim();
+      const moduleIndex = Number(req.params.moduleIndex);
+
+      if (!Number.isInteger(moduleIndex) || moduleIndex < 0) {
+        res.status(400).json({ error: MSG.MODULE_NOT_FOUND });
+        return;
+      }
+
+      const course = db
+        .prepare('SELECT id, slug, name, syllabus_json FROM courses WHERE slug = ?')
+        .get(slug) as
+        | { id: number; slug: string; name: string; syllabus_json: string }
+        | undefined;
+      if (!course) {
+        res.status(404).json({ error: MSG.COURSE_NOT_FOUND });
+        return;
+      }
+
+      const enrollment = db
+        .prepare(
+          'SELECT id, completed_modules_json FROM enrollments WHERE user_id = ? AND course_id = ?'
+        )
+        .get(userId, course.id) as { id: number; completed_modules_json: string } | undefined;
+      if (!enrollment) {
+        res.status(403).json({ error: MSG.NOT_ENROLLED });
+        return;
+      }
+
+      const syllabus = parseSyllabus(course.syllabus_json);
+      const moduleMeta = syllabus[moduleIndex];
+      if (!moduleMeta) {
+        res.status(404).json({ error: MSG.MODULE_NOT_FOUND });
+        return;
+      }
+
+      const quizQuestions = getModuleQuiz(course.slug, moduleIndex);
+      const rawAnswers: unknown[] = Array.isArray(req.body?.answers) ? req.body.answers : [];
+      if (rawAnswers.length !== quizQuestions.length) {
+        res.status(400).json({ error: MSG.TEST_ANSWERS_INVALID });
+        return;
+      }
+
+      const answers: number[] = [];
+      for (const a of rawAnswers) {
+        const num = Number(a);
+        if (!Number.isInteger(num) || num < 0 || num > 3) {
+          res.status(400).json({ error: MSG.TEST_ANSWERS_INVALID });
+          return;
+        }
+        answers.push(num);
+      }
+
+      let score = 0;
+      quizQuestions.forEach((q, idx) => {
+        if (answers[idx] === q.correctIndex) score += 1;
+      });
+      const totalQuestions = quizQuestions.length;
+      const percentage = Math.round((score / totalQuestions) * 100);
+      const passed = percentage >= 60 ? 1 : 0;
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare(
+          `INSERT INTO module_test_attempts
+             (user_id, course_id, module_index, score, total_questions, percentage, passed, answers_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          userId,
+          course.id,
+          moduleIndex,
+          score,
+          totalQuestions,
+          percentage,
+          passed,
+          JSON.stringify(answers)
+        );
+
+        const completedSet = new Set(parseCompletedModules(enrollment.completed_modules_json));
+        completedSet.add(moduleIndex);
+        const completedModules = Array.from(completedSet)
+          .filter((i) => i >= 0 && i < syllabus.length)
+          .sort((a, b) => a - b);
+        const progressPct =
+          syllabus.length > 0 ? Math.round((completedModules.length / syllabus.length) * 100) : 0;
+
+        db.prepare(
+          'UPDATE enrollments SET completed_modules_json = ?, progress_pct = ? WHERE id = ? AND user_id = ?'
+        ).run(JSON.stringify(completedModules), progressPct, enrollment.id, userId);
+
+        db.exec('COMMIT');
+
+        const inserted = db
+          .prepare(
+            `SELECT submitted_at FROM module_test_attempts
+             WHERE user_id = ? AND course_id = ? AND module_index = ?`
+          )
+          .get(userId, course.id, moduleIndex) as { submitted_at: string } | undefined;
+
+        res.status(201).json({
+          attempt: {
+            moduleIndex,
+            score,
+            totalQuestions,
+            percentage,
+            passed: Boolean(passed),
+            submittedAt: inserted?.submitted_at || new Date().toISOString(),
+            review: buildQuizReview(quizQuestions, answers),
+          },
+          completedModules,
+          progressPct,
+        });
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('UNIQUE') || msg.includes('constraint')) {
+          res.status(409).json({ error: MSG.TEST_ALREADY_ATTEMPTED });
+          return;
+        }
+        res.status(500).json({ error: MSG.SERVER_ERROR });
+      }
+    }
+  );
+
+  // ==========================================
   // ADMIN ROUTES (STRICT ROLE GUARD)
   // ==========================================
   app.get('/api/admin/overview', requireAdmin, (_req, res) => {
@@ -2441,7 +2804,8 @@ export function createApp(): express.Express {
 
     const enrollmentsAll = db
       .prepare(
-        `SELECT e.user_id, e.course_id, c.name AS course_name, e.paid_fee, e.progress_pct
+        `SELECT e.user_id, e.course_id, c.name AS course_name, c.syllabus_json,
+                e.paid_fee, e.progress_pct, e.completed_modules_json
          FROM enrollments e
          JOIN courses c ON c.id = e.course_id`
       )
@@ -2449,14 +2813,29 @@ export function createApp(): express.Express {
       user_id: number;
       course_id: number;
       course_name: string;
+      syllabus_json: string;
       paid_fee: number;
       progress_pct: number;
+      completed_modules_json: string;
     }>;
+
+    const attemptsAll = db
+      .prepare('SELECT user_id, percentage FROM module_test_attempts')
+      .all() as Array<{ user_id: number; percentage: number }>;
+
+    const attemptsSummaryMap = new Map<number, { count: number; totalPct: number }>();
+    for (const att of attemptsAll) {
+      const cur = attemptsSummaryMap.get(att.user_id) || { count: 0, totalPct: 0 };
+      cur.count += 1;
+      cur.totalPct += att.percentage;
+      attemptsSummaryMap.set(att.user_id, cur);
+    }
 
     const enrollMap = new Map<
       number,
       Array<{ courseId: number; courseName: string; paidFee: number; progressPct: number }>
     >();
+    const modulesSummaryMap = new Map<number, { completed: number; total: number }>();
     for (const enr of enrollmentsAll) {
       const list = enrollMap.get(enr.user_id) || [];
       list.push({
@@ -2466,28 +2845,216 @@ export function createApp(): express.Express {
         progressPct: enr.progress_pct,
       });
       enrollMap.set(enr.user_id, list);
+
+      const sylLen = parseSyllabus(enr.syllabus_json).length;
+      const doneLen = parseCompletedModules(enr.completed_modules_json).length;
+      const mCur = modulesSummaryMap.get(enr.user_id) || { completed: 0, total: 0 };
+      mCur.completed += Math.min(doneLen, sylLen);
+      mCur.total += sylLen;
+      modulesSummaryMap.set(enr.user_id, mCur);
     }
 
     res.json({
-      students: rows.map((r) => ({
-        id: r.id,
-        name: r.name,
-        email: r.email,
-        phone: r.phone,
-        studentType: r.student_type,
-        createdAt: r.created_at,
-        enrollments: enrollMap.get(r.id) || [],
-        membership: r.membership_id
-          ? {
-              id: r.membership_id,
-              membershipCode: r.membership_code,
-              status: r.membership_status,
-              remainingHours: r.remaining_hours,
-              totalHours: r.total_hours,
-              expiresAt: r.expires_at,
-            }
-          : null,
-      })),
+      students: rows.map((r) => {
+        const modStats = modulesSummaryMap.get(r.id) || { completed: 0, total: 0 };
+        const attStats = attemptsSummaryMap.get(r.id) || { count: 0, totalPct: 0 };
+        return {
+          id: r.id,
+          name: r.name,
+          email: r.email,
+          phone: r.phone,
+          studentType: r.student_type,
+          createdAt: r.created_at,
+          enrollments: enrollMap.get(r.id) || [],
+          completedModulesCount: modStats.completed,
+          totalModulesCount: modStats.total,
+          testsAttemptedCount: attStats.count,
+          avgTestScorePct:
+            attStats.count > 0 ? Math.round(attStats.totalPct / attStats.count) : null,
+          membership: r.membership_id
+            ? {
+                id: r.membership_id,
+                membershipCode: r.membership_code,
+                status: r.membership_status,
+                remainingHours: r.remaining_hours,
+                totalHours: r.total_hours,
+                expiresAt: r.expires_at,
+              }
+            : null,
+        };
+      }),
+    });
+  });
+
+  app.get('/api/admin/students/:id/progress', requireAdmin, (req, res) => {
+    const db = getDb();
+    const studentId = Number(req.params.id);
+    if (!Number.isInteger(studentId) || studentId <= 0) {
+      res.status(400).json({ error: MSG.STUDENT_NOT_FOUND });
+      return;
+    }
+
+    const student = db
+      .prepare(
+        `SELECT u.id, u.name, u.email, u.phone, u.student_type, u.created_at,
+                m.membership_code, m.status AS membership_status, m.remaining_hours, m.total_hours
+         FROM users u
+         LEFT JOIN memberships m ON m.user_id = u.id
+         WHERE u.id = ? AND u.role = 'student'`
+      )
+      .get(studentId) as
+      | {
+          id: number;
+          name: string;
+          email: string | null;
+          phone: string | null;
+          student_type: 'online' | 'in_person';
+          created_at: string;
+          membership_code: string | null;
+          membership_status: string | null;
+          remaining_hours: number | null;
+          total_hours: number | null;
+        }
+      | undefined;
+
+    if (!student) {
+      res.status(404).json({ error: MSG.STUDENT_NOT_FOUND });
+      return;
+    }
+
+    const enrollments = db
+      .prepare(
+        `SELECT e.id AS enrollment_id, e.course_id, e.paid_fee, e.progress_pct,
+                e.completed_modules_json, e.enrolled_at,
+                c.slug, c.name AS course_name, c.duration, c.mode, c.syllabus_json
+         FROM enrollments e
+         JOIN courses c ON c.id = e.course_id
+         WHERE e.user_id = ?
+         ORDER BY e.enrolled_at DESC`
+      )
+      .all(studentId) as Array<{
+      enrollment_id: number;
+      course_id: number;
+      paid_fee: number;
+      progress_pct: number;
+      completed_modules_json: string;
+      enrolled_at: string;
+      slug: string;
+      course_name: string;
+      duration: string;
+      mode: string;
+      syllabus_json: string;
+    }>;
+
+    const attempts = db
+      .prepare(
+        `SELECT course_id, module_index, score, total_questions, percentage, passed, submitted_at
+         FROM module_test_attempts
+         WHERE user_id = ?`
+      )
+      .all(studentId) as Array<{
+      course_id: number;
+      module_index: number;
+      score: number;
+      total_questions: number;
+      percentage: number;
+      passed: number;
+      submitted_at: string;
+    }>;
+
+    const attemptMap = new Map<string, typeof attempts[number]>();
+    for (const a of attempts) {
+      attemptMap.set(`${a.course_id}:${a.module_index}`, a);
+    }
+
+    let totalModules = 0;
+    let completedModulesCount = 0;
+    let testsAttemptedCount = 0;
+    let passedTestsCount = 0;
+    let totalScorePctSum = 0;
+
+    const coursesDetail = enrollments.map((enr) => {
+      const syllabus = parseSyllabus(enr.syllabus_json);
+      const completedSet = new Set(parseCompletedModules(enr.completed_modules_json));
+
+      let courseCompleted = 0;
+      let courseTests = 0;
+      let coursePctSum = 0;
+
+      const modules = syllabus.map((m, idx) => {
+        const done = completedSet.has(idx);
+        if (done) courseCompleted += 1;
+        const att = attemptMap.get(`${enr.course_id}:${idx}`);
+        if (att) {
+          courseTests += 1;
+          coursePctSum += att.percentage;
+          if (att.passed) passedTestsCount += 1;
+        }
+        return {
+          moduleIndex: idx,
+          title: m.title,
+          level: m.level || MODULE_LEVELS[idx] || 'Intermediate',
+          hours: m.hours,
+          topicCount: Array.isArray(m.topics) ? m.topics.length : 0,
+          completed: done,
+          attempt: att
+            ? {
+                score: att.score,
+                totalQuestions: att.total_questions,
+                percentage: att.percentage,
+                passed: Boolean(att.passed),
+                submittedAt: att.submitted_at,
+              }
+            : null,
+        };
+      });
+
+      totalModules += syllabus.length;
+      completedModulesCount += courseCompleted;
+      testsAttemptedCount += courseTests;
+      totalScorePctSum += coursePctSum;
+
+      return {
+        enrollmentId: enr.enrollment_id,
+        courseId: enr.course_id,
+        courseSlug: enr.slug,
+        courseName: enr.course_name,
+        duration: enr.duration,
+        mode: enr.mode,
+        paidFee: enr.paid_fee,
+        enrolledAt: enr.enrolled_at,
+        progressPct: enr.progress_pct,
+        totalModules: syllabus.length,
+        completedModulesCount: courseCompleted,
+        testsAttemptedCount: courseTests,
+        avgScorePct: courseTests > 0 ? Math.round(coursePctSum / courseTests) : null,
+        modules,
+      };
+    });
+
+    res.json({
+      student: {
+        id: student.id,
+        name: student.name,
+        email: student.email,
+        phone: student.phone,
+        studentType: student.student_type,
+        createdAt: student.created_at,
+        membershipCode: student.membership_code,
+        membershipStatus: student.membership_status,
+        remainingHours: student.remaining_hours,
+        totalHours: student.total_hours,
+      },
+      summary: {
+        enrolledCoursesCount: coursesDetail.length,
+        totalModules,
+        completedModulesCount,
+        testsAttemptedCount,
+        passedTestsCount,
+        avgScorePct:
+          testsAttemptedCount > 0 ? Math.round(totalScorePctSum / testsAttemptedCount) : null,
+      },
+      courses: coursesDetail,
     });
   });
 
@@ -2515,7 +3082,7 @@ export function createApp(): express.Express {
       res.status(400).json({ error: MSG.PHONE_INVALID });
       return;
     }
-    if (password.length < 6) {
+    if (password.length < 8) {
       res.status(400).json({ error: MSG.PASSWORD_WEAK });
       return;
     }
@@ -2606,7 +3173,7 @@ export function createApp(): express.Express {
       res.status(400).json({ error: MSG.PHONE_INVALID });
       return;
     }
-    if (newPassword && newPassword.length < 6) {
+    if (newPassword && newPassword.length < 8) {
       res.status(400).json({ error: MSG.PASSWORD_WEAK });
       return;
     }

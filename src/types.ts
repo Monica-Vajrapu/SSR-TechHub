@@ -1,13 +1,64 @@
+export type ModuleLevel =
+  | 'Beginner'
+  | 'Foundation'
+  | 'Intermediate'
+  | 'Applied'
+  | 'Advanced'
+  | 'Capstone';
+
 export interface SyllabusModule {
   title: string;
+  level?: ModuleLevel;
   hours: string;
   topics: string[];
 }
 
 export interface ChapterPreview {
   title: string;
+  level?: ModuleLevel;
   hours: string;
   topicCount: number;
+}
+
+export interface ModuleTestAttemptSummary {
+  moduleIndex: number;
+  score: number;
+  totalQuestions: number;
+  percentage: number;
+  passed: boolean;
+  submittedAt: string;
+}
+
+export interface ModuleTestQuestion {
+  index: number;
+  question: string;
+  options: [string, string, string, string];
+}
+
+export interface ModuleTestReviewItem {
+  index: number;
+  question: string;
+  options: [string, string, string, string];
+  selectedIndex: number;
+  correctIndex: number;
+  isCorrect: boolean;
+  explanation: string;
+}
+
+export interface ModuleTestAttemptDetail extends ModuleTestAttemptSummary {
+  review: ModuleTestReviewItem[];
+}
+
+export interface ModuleTestDetailResponse {
+  courseSlug: string;
+  courseName: string;
+  moduleIndex: number;
+  moduleTitle: string;
+  level: ModuleLevel;
+  passPct: number;
+  alreadyAttempted: boolean;
+  attempt: ModuleTestAttemptDetail | null;
+  questions: ModuleTestQuestion[];
 }
 
 export interface CourseEnrollmentSummary {
@@ -34,6 +85,7 @@ export interface Course {
   totalTopics?: number;
   enrolled?: boolean;
   enrollment?: CourseEnrollmentSummary | null;
+  moduleTestAttempts?: ModuleTestAttemptSummary[];
   viewCount: number;
   enrollmentCount?: number;
   createdAt?: string;
@@ -72,6 +124,9 @@ export interface Enrollment {
   progressPct: number;
   completedModules: number[];
   syllabus: SyllabusModule[];
+  testsAttempted?: number;
+  avgTestScorePct?: number | null;
+  moduleTestAttempts?: ModuleTestAttemptSummary[];
   enrolledAt: string;
 }
 
@@ -148,6 +203,10 @@ export interface AdminStudentRecord {
     paidFee: number;
     progressPct: number;
   }>;
+  completedModulesCount?: number;
+  totalModulesCount?: number;
+  testsAttemptedCount?: number;
+  avgTestScorePct?: number | null;
   membership: {
     id: number;
     membershipCode: string;
@@ -156,6 +215,59 @@ export interface AdminStudentRecord {
     totalHours: number;
     expiresAt: string;
   } | null;
+}
+
+export interface AdminStudentProgressData {
+  student: {
+    id: number;
+    name: string;
+    email: string | null;
+    phone: string | null;
+    studentType: 'online' | 'in_person';
+    createdAt: string;
+    membershipCode: string | null;
+    membershipStatus: string | null;
+    remainingHours: number | null;
+    totalHours: number | null;
+  };
+  summary: {
+    enrolledCoursesCount: number;
+    totalModules: number;
+    completedModulesCount: number;
+    testsAttemptedCount: number;
+    passedTestsCount: number;
+    avgScorePct: number | null;
+  };
+  courses: Array<{
+    enrollmentId: number;
+    courseId: number;
+    courseSlug: string;
+    courseName: string;
+    duration: string;
+    mode: string;
+    paidFee: number;
+    enrolledAt: string;
+    progressPct: number;
+    totalModules: number;
+    completedModulesCount: number;
+    testsAttemptedCount: number;
+    avgScorePct: number | null;
+    modules: Array<{
+      moduleIndex: number;
+      title: string;
+      level: ModuleLevel;
+      hours: string;
+      topicCount: number;
+      completed: boolean;
+      attempt: {
+        score: number;
+        totalQuestions: number;
+        percentage: number;
+        passed: boolean;
+        submittedAt: string;
+      } | null;
+    }>;
+  }>;
 }
 
 export interface StudentSessionRecord {

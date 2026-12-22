@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { PasswordInput } from '../components/PasswordInput';
+import { StudentProgressModal } from '../components/StudentProgressModal';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import {
@@ -71,6 +72,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [sfError, setSfError] = useState<string | null>(null);
   const [sfSaving, setSfSaving] = useState(false);
   const [confirmDeleteStudent, setConfirmDeleteStudent] = useState<AdminStudentRecord | null>(null);
+  const [selectedStudentForProgress, setSelectedStudentForProgress] = useState<{
+    id: number;
+    name: string;
+  } | null>(null);
 
   // Membership Add/Adjust/Delete modal state
   const [addMemOpen, setAddMemOpen] = useState(false);
@@ -223,15 +228,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       setSfError(UI_ERRORS.EMAIL_INVALID);
       return;
     }
-    if (!isValidPhone(cleanPhone)) {
+    if (!isValidPhone(sfPhone)) {
       setSfError(UI_ERRORS.PHONE_INVALID);
       return;
     }
-    if (studentModal === 'add' && sfPassword.length < 6) {
+    if (studentModal === 'add' && sfPassword.length < 8) {
       setSfError(UI_ERRORS.PASSWORD_WEAK);
       return;
     }
-    if (studentModal === 'edit' && sfPassword && sfPassword.length < 6) {
+    if (studentModal === 'edit' && sfPassword && sfPassword.length < 8) {
       setSfError(UI_ERRORS.PASSWORD_WEAK);
       return;
     }
@@ -462,7 +467,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200">
         <div>
           <p className="text-xs font-semibold text-cyan-700 uppercase tracking-wider">
-            SSR Technologies · Administration
+            SSR TechHub · Administration
           </p>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 mt-1">
             Admin Console
@@ -640,6 +645,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       <th className="py-3 px-4 font-semibold">Student</th>
                       <th className="py-3 px-4 font-semibold">Type</th>
                       <th className="py-3 px-4 font-semibold">Enrolled Courses</th>
+                      <th className="py-3 px-4 font-semibold">Modules &amp; Tests</th>
                       <th className="py-3 px-4 font-semibold">Computer Lab Pass</th>
                       <th className="py-3 px-4 font-semibold">Joined</th>
                       <th className="py-3 px-4 font-semibold text-right">Actions</th>
@@ -648,7 +654,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   <tbody className="divide-y divide-slate-100">
                     {students.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="py-8 px-4 text-center text-slate-500">
+                        <td colSpan={7} className="py-8 px-4 text-center text-slate-500">
                           No students match your current filter criteria.
                         </td>
                       </tr>
@@ -656,7 +662,20 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       students.map((stu) => (
                         <tr key={stu.id} className="hover:bg-slate-50/70">
                           <td className="py-3 px-4">
-                            <p className="font-semibold text-slate-900">{stu.name}</p>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedStudentForProgress({ id: stu.id, name: stu.name })
+                              }
+                              className="text-left group focus:outline-none focus:underline"
+                            >
+                              <p className="font-semibold text-cyan-700 group-hover:underline">
+                                {stu.name}
+                              </p>
+                              <span className="text-[10px] font-medium text-slate-400 group-hover:text-cyan-600">
+                                Click to view modules &amp; scores →
+                              </span>
+                            </button>
                             <p className="text-slate-500 font-mono-tabular mt-0.5">
                               {stu.phone || '—'} · {stu.email || 'No email'}
                             </p>
@@ -669,6 +688,24 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               <span className="text-slate-400">None</span>
                             ) : (
                               stu.enrollments.map((e) => e.courseName).join(', ')
+                            )}
+                          </td>
+                          <td className="py-3 px-4 font-mono-tabular whitespace-nowrap">
+                            {stu.enrollments.length === 0 ? (
+                              <span className="text-slate-400">—</span>
+                            ) : (
+                              <div>
+                                <p className="font-semibold text-slate-900">
+                                  {stu.completedModulesCount ?? 0}/{stu.totalModulesCount ?? 0}{' '}
+                                  modules
+                                </p>
+                                <p className="text-[11px] text-cyan-700">
+                                  {stu.testsAttemptedCount ?? 0} tests ·{' '}
+                                  {stu.avgTestScorePct !== null && stu.avgTestScorePct !== undefined
+                                    ? `${stu.avgTestScorePct}% avg`
+                                    : 'no score yet'}
+                                </p>
+                              </div>
                             )}
                           </td>
                           <td className="py-3 px-4">
@@ -1527,7 +1564,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {studentModal === 'add' ? 'Initial Password (min 6 chars)' : 'Reset Password (optional)'}
+                  {studentModal === 'add' ? 'Initial Password (min 8 chars)' : 'Reset Password (optional, min 8 chars)'}
                 </label>
                 <PasswordInput
                   value={sfPassword}
@@ -1946,15 +1983,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       setCfSyllabus((prev) => [
                         ...prev,
                         {
-                          title: `Chapter 0${prev.length + 1}: New Chapter`,
-                          hours: '12 Hours',
+                          title: `Module 0${prev.length + 1}: New Module`,
+                          hours: '10 Hours',
                           topics: ['Topic 1', 'Topic 2'],
                         },
                       ])
                     }
                     className="text-xs font-semibold text-cyan-700 hover:underline"
                   >
-                    + Add Chapter
+                    + Add Module
                   </button>
                 </div>
 
@@ -2077,6 +2114,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {selectedStudentForProgress && (
+        <StudentProgressModal
+          studentId={selectedStudentForProgress.id}
+          studentName={selectedStudentForProgress.name}
+          onClose={() => setSelectedStudentForProgress(null)}
+        />
       )}
     </div>
   );

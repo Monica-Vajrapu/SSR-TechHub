@@ -1,5 +1,6 @@
 import { ArrowRight, BookOpen, Laptop, Monitor, Search } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import allCoursesBannerImg from '../assets/images/ssr_techhub_courses_focus_1797937039036.jpg';
 import { MembershipCard } from '../components/MembershipCard';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
@@ -9,8 +10,6 @@ import type { Course } from '../types';
 interface LandingPageProps {
   onNavigate: (path: string) => void;
 }
-
-const HERO_IMG = '/src/assets/images/hero_computer_lab_1797575662498.jpg';
 
 export function LandingPage({ onNavigate }: LandingPageProps) {
   const { user, membership } = useAuth();
@@ -57,38 +56,53 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
 
   return (
     <div>
-      {/* Hero Section */}
+      {/* Hero Section — All-Courses Banner (Left) + Hero Copy (Right) */}
       <section className="bg-slate-900 text-white border-b border-slate-800">
         <div className="h-1 w-full bg-gradient-to-r from-green-400 via-emerald-500 to-cyan-500" />
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12 lg:py-16">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
-            <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+            {/* Left: All-Courses Visual Showcase Banner */}
+            <div className="lg:col-span-6">
+              <div className="relative rounded-2xl overflow-hidden border border-slate-700/80 bg-slate-950 shadow-2xl shadow-cyan-950/30">
+                <img
+                  src={allCoursesBannerImg}
+                  alt="Students collaborating at SSR TechHub across Full Stack, Python, React, Web Design, Canva, Digital Marketing, MS Office, Tally, and Hardware & Networking"
+                  referrerPolicy="no-referrer"
+                  className="w-full aspect-[16/9] object-cover"
+                />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-slate-950/60 to-transparent" />
+              </div>
+            </div>
+
+            {/* Right: Hero Copy & Actions */}
+            <div className="lg:col-span-6 flex flex-col items-center lg:items-start text-center lg:text-left space-y-5">
               <p className="text-sm font-medium text-cyan-400">
-                In-Person Classroom &amp; Live Online Training
+                13 Career-Focused Courses · Beginner to Advanced
               </p>
               <h1
                 className="font-display font-extrabold tracking-tight text-white leading-[1.08]"
                 style={{
-                  fontSize: 'clamp(2.25rem, 4vw, 3.5rem)',
+                  fontSize: 'clamp(2.1rem, 3.8vw, 3.25rem)',
                   textWrap: 'balance',
                 }}
               >
-                Job-ready tech skills and hands-on Computer Lab training.
+                Master in-demand tech, design &amp; accounting courses step by step.
               </h1>
               <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-xl">
-                SSR Technologies trains students and working professionals across 13 structured
-                courses in software development, design, accounting, and hardware—backed by our
-                dedicated Computer Lab.
+                Learn Full Stack, Python, React, Angular, Tally, MS Office, Digital Marketing,
+                Canva, C/C++, and Hardware &amp; Networking with structured modules and graded
+                tests.
               </p>
-              <div className="flex flex-wrap items-center gap-4 pt-1">
+              <div className="flex flex-wrap items-center justify-center lg:justify-start gap-4 pt-1">
                 <button
                   type="button"
                   onClick={() => {
+                    window.history.replaceState({}, '', '/#course-catalog');
                     document.getElementById('course-catalog')?.scrollIntoView({ behavior: 'smooth' });
                   }}
                   className="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-cyan-600 text-white font-semibold text-sm hover:bg-cyan-500 transition-colors whitespace-nowrap shrink-0"
                 >
-                  <span>Browse Courses</span>
+                  <span>Browse 13 Courses</span>
                   <ArrowRight className="h-4 w-4" />
                 </button>
                 <button
@@ -100,41 +114,25 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                 </button>
               </div>
             </div>
-
-            <div className="lg:col-span-6">
-              <div className="relative h-64 sm:h-80 lg:h-full min-h-[320px] rounded-xl overflow-hidden border border-slate-800 bg-slate-800">
-                <img
-                  src={HERO_IMG}
-                  alt="Students collaborating with instructors inside the SSR Technologies Computer Lab"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent" />
-                <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between text-xs text-slate-200">
-                  <span className="font-medium">SSR Technologies Computer Lab</span>
-                  <span className="font-mono-tabular text-cyan-300">Workstations · Guided Practice</span>
-                </div>
-              </div>
-            </div>
           </div>
 
           {/* 4-Column Proof / Value Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-10 pt-8 border-t border-slate-800">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-6 mt-10 pt-8 border-t border-slate-800 text-center">
             <div>
               <p className="font-mono-tabular text-2xl font-bold text-white">13</p>
               <p className="text-xs text-slate-400 mt-1">Career-focused courses</p>
             </div>
             <div>
-              <p className="font-mono-tabular text-2xl font-bold text-white">3 Modes</p>
-              <p className="text-xs text-slate-400 mt-1">In-person, Online &amp; Hybrid</p>
+              <p className="font-mono-tabular text-2xl font-bold text-white">6 Modules</p>
+              <p className="text-xs text-slate-400 mt-1">Beginner to Advanced per course</p>
             </div>
             <div>
-              <p className="font-mono-tabular text-2xl font-bold text-cyan-400">30 Hours</p>
-              <p className="text-xs text-slate-400 mt-1">Free Computer Lab access with ₹500 pass</p>
+              <p className="font-mono-tabular text-2xl font-bold text-cyan-400">Module Tests</p>
+              <p className="text-xs text-slate-400 mt-1">Graded assessment for every module</p>
             </div>
             <div>
-              <p className="font-mono-tabular text-2xl font-bold text-cyan-400">10% Off</p>
-              <p className="text-xs text-slate-400 mt-1">Course fee discount for lab members</p>
+              <p className="font-mono-tabular text-2xl font-bold text-cyan-400">3 Modes</p>
+              <p className="text-xs text-slate-400 mt-1">In-person, Online &amp; Hybrid classes</p>
             </div>
           </div>
         </div>
@@ -148,8 +146,8 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               Course Catalog
             </h2>
             <p className="text-sm text-slate-600 mt-1.5 max-w-2xl">
-              Explore all 13 training programs offered at SSR Technologies. Open any course to view
-              payment details and unlock its full chapters and topics.
+              Explore all 13 training programs offered at SSR TechHub. Open any course to view
+              payment details and unlock all Beginner-to-Advanced modules, topics, and tests.
             </p>
           </div>
 
@@ -372,7 +370,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               Practice beyond class hours with a Computer Lab Membership (₹500).
             </h2>
             <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-2xl mx-auto">
-              Every student receives a unique sequential SSR Technologies Computer Lab Membership ID
+              Every student receives a unique sequential SSR TechHub Computer Lab Membership ID
               and barcode upon ₹500 activation. Get dedicated workstation time and automatic tuition
               savings when you enroll in courses.
             </p>
@@ -443,7 +441,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
       <footer className="bg-slate-900 text-slate-400">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
           <div>
-            <p className="font-display text-base font-bold text-white">SSR Technologies</p>
+            <p className="font-display text-base font-bold text-white">SSR TechHub</p>
             <p className="text-xs text-slate-400 mt-1">
               Practical Technology Training &amp; Computer Lab · In-Person &amp; Online Batches
             </p>
@@ -470,7 +468,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             >
               Student &amp; Admin Login
             </button>
-            <span className="text-slate-500">© {new Date().getFullYear()} SSR Technologies</span>
+            <span className="text-slate-500">© {new Date().getFullYear()} SSR TechHub</span>
           </div>
         </div>
       </footer>

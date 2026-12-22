@@ -3,25 +3,29 @@ export function bi(en: string, te: string): string {
 }
 
 export const UI_ERRORS = {
+  FIELD_REQUIRED: bi(
+    'Please fill this field.',
+    'దయచేసి ఈ ఫీల్డ్‌ను పూరించండి.'
+  ),
   NAME_REQUIRED: bi(
     'Full name must be at least 2 characters.',
     'పూర్తి పేరు కనీసం 2 అక్షరాలు ఉండాలి.'
   ),
   EMAIL_INVALID: bi(
-    'Please enter a valid email address.',
-    'దయచేసి సరైన ఇమెయిల్ చిరునామాను నమోదు చేయండి.'
+    'Please enter a valid email address (e.g. name@example.com).',
+    'దయచేసి @ మరియు .com ఉన్న సరైన ఇమెయిల్ చిరునామాను నమోదు చేయండి.'
   ),
   PHONE_INVALID: bi(
-    'Please enter a valid 10-digit mobile number.',
-    'దయచేసి సరైన 10 అంకెల మొబైల్ నంబర్‌ను నమోదు చేయండి.'
+    'Enter a valid 10-digit number.',
+    'సరైన 10 అంకెల మొబైల్ నంబర్‌ను నమోదు చేయండి.'
   ),
   IDENTIFIER_REQUIRED: bi(
-    'Enter your email address or 10-digit phone number.',
-    'మీ ఇమెయిల్ చిరునామా లేదా 10 అంకెల ఫోన్ నంబర్‌ను నమోదు చేయండి.'
+    'Please fill this field — enter your email or 10-digit phone number.',
+    'దయచేసి మీ ఇమెయిల్ చిరునామా లేదా 10 అంకెల ఫోన్ నంబర్‌ను నమోదు చేయండి.'
   ),
   PASSWORD_WEAK: bi(
-    'Password must be at least 6 characters long.',
-    'పాస్‌వర్డ్ కనీసం 6 అక్షరాలు ఉండాలి.'
+    'Password must be at least 8 characters long.',
+    'పాస్‌వర్డ్ కనీసం 8 అక్షరాలు ఉండాలి.'
   ),
   PASSWORDS_MISMATCH: bi(
     'Passwords do not match.',
@@ -33,12 +37,25 @@ export const UI_ERRORS = {
   ),
 };
 
+export const LEVEL_BADGE_CLASSES: Record<string, string> = {
+  Beginner: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  Foundation: 'bg-teal-50 text-teal-700 border-teal-200',
+  Intermediate: 'bg-cyan-50 text-cyan-800 border-cyan-200',
+  Applied: 'bg-sky-50 text-sky-800 border-sky-200',
+  Advanced: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+  Capstone: 'bg-slate-900 text-white border-slate-900',
+};
+
 export function isValidEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  return /^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/.test(email.trim());
 }
 
 export function normalizePhone(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
+  const trimmed = raw.trim();
+  if (/[a-zA-Z]/.test(trimmed)) {
+    return '';
+  }
+  const digits = trimmed.replace(/\D/g, '');
   if (digits.length === 12 && digits.startsWith('91')) {
     return digits.slice(2);
   }
@@ -46,7 +63,9 @@ export function normalizePhone(raw: string): string {
 }
 
 export function isValidPhone(raw: string): boolean {
-  return /^\d{10}$/.test(normalizePhone(raw));
+  const trimmed = raw.trim();
+  if (!trimmed || /[a-zA-Z]/.test(trimmed)) return false;
+  return /^\d{10}$/.test(normalizePhone(trimmed));
 }
 
 export function formatINR(amount: number): string {

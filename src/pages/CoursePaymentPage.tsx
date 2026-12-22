@@ -1,7 +1,6 @@
 import {
   ArrowLeft,
   ArrowRight,
-  CheckCircle2,
   Clock,
   Lock,
   Tag,
@@ -11,7 +10,7 @@ import { BrandLogo } from '../components/BrandLogo';
 import { PaymentGatewayPanel } from '../components/PaymentGatewayPanel';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
-import { formatINR } from '../lib/i18n';
+import { formatINR, LEVEL_BADGE_CLASSES } from '../lib/i18n';
 import type { Course } from '../types';
 
 interface CoursePaymentPageProps {
@@ -24,11 +23,6 @@ export function CoursePaymentPage({ slug, onNavigate }: CoursePaymentPageProps) 
   const [course, setCourse] = useState<Course | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
-  const [paidReceipt, setPaidReceipt] = useState<{
-    paymentId: string;
-    paidFee: number;
-  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -90,36 +84,6 @@ export function CoursePaymentPage({ slug, onNavigate }: CoursePaymentPageProps) 
     );
   }
 
-  if (paidReceipt) {
-    return (
-      <div className="max-w-xl mx-auto px-4 sm:px-6 py-16">
-        <div className="rounded-xl border border-emerald-200 bg-white p-8 text-center space-y-5">
-          <div className="w-12 h-12 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center mx-auto">
-            <CheckCircle2 className="h-6 w-6" />
-          </div>
-          <div className="space-y-1.5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
-              Verified Payment Successful · Course Unlocked
-            </p>
-            <h1 className="font-display text-2xl font-bold text-slate-900">{course.name}</h1>
-            <p className="text-sm text-slate-600">
-              Paid <span className="font-mono-tabular font-semibold">{formatINR(paidReceipt.paidFee)}</span> · Ref{' '}
-              <span className="font-mono-tabular text-slate-800">{paidReceipt.paymentId}</span>
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate(`/courses/${encodeURIComponent(slug)}`)}
-            className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-lg bg-cyan-700 text-white text-sm font-semibold hover:bg-cyan-800 transition-colors"
-          >
-            <span>Open Full Course Syllabus &amp; Chapters</span>
-            <ArrowRight className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   const previews = course.chapterPreviews ?? [];
   const totalChapters = course.totalChapters ?? previews.length;
   const totalTopics = course.totalTopics ?? previews.reduce((s, c) => s + c.topicCount, 0);
@@ -147,7 +111,7 @@ export function CoursePaymentPage({ slug, onNavigate }: CoursePaymentPageProps) 
                 {course.duration}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="tabular-nums">{totalChapters} Chapters</span>
+              <span className="tabular-nums">{totalChapters} Modules</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">{totalTopics} Topics</span>
             </div>
@@ -161,16 +125,19 @@ export function CoursePaymentPage({ slug, onNavigate }: CoursePaymentPageProps) 
             </p>
           </div>
 
-          {/* Locked Chapters & Topics Notice */}
+          {/* Locked Modules & Topics Notice */}
           <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
             <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-4">
               <div className="flex items-center gap-2.5">
                 <Lock className="h-4 w-4 text-cyan-400 shrink-0" />
                 <div>
-                  <h2 className="text-sm font-semibold">Course Syllabus Preview (Locked)</h2>
+                  <h2 className="text-sm font-semibold">
+                    Course Modules Preview — Beginner to Advanced (Locked)
+                  </h2>
                   <p className="text-xs text-slate-300">
-                    Unlocks all {totalChapters} chapters and {totalTopics} topics after verified
-                    payment. / నిజమైన చెల్లింపు నిర్ధారణ తర్వాత అన్ని చాప్టర్లు ఓపెన్ అవుతాయి.
+                    Unlocks all {totalChapters} modules, {totalTopics} topics &amp; module tests
+                    after verified payment. / చెల్లింపు నిర్ధారణ తర్వాత అన్ని మాడ్యూల్స్ మరియు
+                    టెస్ట్‌లు ఓపెన్ అవుతాయి.
                   </p>
                 </div>
               </div>
@@ -181,10 +148,22 @@ export function CoursePaymentPage({ slug, onNavigate }: CoursePaymentPageProps) 
                 <div key={idx} className="px-6 py-4 flex items-center justify-between gap-4">
                   <div className="flex items-start gap-3 min-w-0">
                     <Lock className="h-4 w-4 text-slate-400 mt-0.5 shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-900 truncate">{ch.title}</p>
-                      <p className="text-xs text-slate-500 mt-0.5 font-mono-tabular">
-                        {ch.topicCount} Topics inside · Unlocks after payment
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {ch.level && (
+                          <span
+                            className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                              LEVEL_BADGE_CLASSES[ch.level] ||
+                              'bg-slate-100 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            {ch.level}
+                          </span>
+                        )}
+                        <p className="text-sm font-semibold text-slate-900 truncate">{ch.title}</p>
+                      </div>
+                      <p className="text-xs text-slate-500 font-mono-tabular">
+                        {ch.topicCount} Topics inside · 5-question module test included
                       </p>
                     </div>
                   </div>
@@ -260,13 +239,23 @@ export function CoursePaymentPage({ slug, onNavigate }: CoursePaymentPageProps) 
                 studentEmail={user.email}
                 studentPhone={user.phone}
                 onVerifiedPaid={(result) => {
-                  setPaidReceipt({
-                    paymentId: result.paymentId,
-                    paidFee: result.paidFee ?? payableFee,
-                  });
-                  window.setTimeout(() => {
-                    onNavigate(`/courses/${encodeURIComponent(slug)}`);
-                  }, 1000);
+                  const amount = result.paidFee ?? payableFee;
+                  onNavigate(
+                    `/payment-success?status=unlocked&type=course&slug=${encodeURIComponent(
+                      slug
+                    )}&title=${encodeURIComponent(course.name)}&amount=${amount}&ref=${encodeURIComponent(
+                      result.paymentId
+                    )}`
+                  );
+                }}
+                onUtrSubmitted={(result) => {
+                  onNavigate(
+                    `/payment-success?status=pending&type=course&slug=${encodeURIComponent(
+                      slug
+                    )}&title=${encodeURIComponent(course.name)}&amount=${
+                      result.payableAmount
+                    }&ref=${encodeURIComponent(result.utrReference)}`
+                  );
                 }}
               />
             ) : (

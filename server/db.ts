@@ -2,9 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { hashPassword } from './crypto.ts';
+import { getModuleQuiz } from './moduleQuizzes.ts';
+
+export type ModuleLevel =
+  | 'Beginner'
+  | 'Foundation'
+  | 'Intermediate'
+  | 'Applied'
+  | 'Advanced'
+  | 'Capstone';
 
 export interface SyllabusModule {
   title: string;
+  level?: ModuleLevel;
   hours: string;
   topics: string[];
 }
@@ -24,59 +34,81 @@ const OFFICIAL_COURSES: CourseSeed[] = [
     slug: 'full-stack-development',
     name: 'Full Stack Development',
     description:
-      'End-to-end web application engineering covering semantic HTML, modern CSS, TypeScript, React, Node.js, REST APIs, and relational databases.',
+      'End-to-end web application engineering from Beginner HTML/CSS to Advanced React, Node.js, REST APIs, SQL databases, authentication, and live cloud deployment.',
     fee: 18500,
     duration: '16 Weeks',
     mode: 'Both',
     syllabus: [
       {
-        title: 'Chapter 01: Web Foundations & Semantic HTML5',
+        title: 'Module 01: Web Foundations & Semantic HTML5',
+        level: 'Beginner',
         hours: '20 Hours',
         topics: [
-          'How browsers parse HTML, CSS & HTTP requests',
-          'Semantic HTML5 landmarks, forms & validation attributes',
-          'Tables, media embeds & accessible ARIA labels',
-          'SEO meta tags & document structure best practices',
+          'How browsers parse HTML, CSS & HTTP requests/status codes',
+          'Semantic HTML5 landmarks (<header>, <nav>, <main>, <footer>)',
+          'Forms, input types, validation attributes & label accessibility',
+          'Tables, images, alt text & media embeds',
+          'SEO meta tags, Open Graph & ARIA basics',
         ],
       },
       {
-        title: 'Chapter 02: Modern CSS3, Flexbox, Grid & Tailwind',
+        title: 'Module 02: Modern CSS3, Flexbox, Grid & Tailwind',
+        level: 'Foundation',
         hours: '24 Hours',
         topics: [
-          'Box model, positioning & responsive breakpoints',
-          'Flexbox alignment patterns & multi-column CSS Grid',
-          'Tailwind CSS utility workflow & design tokens',
-          'Building mobile-first landing pages in the Computer Lab',
+          'Box model (margin, padding, border) & CSS specificity',
+          'Flexbox alignment patterns for navbars & cards',
+          'CSS Grid for 2D responsive dashboard layouts',
+          'Tailwind CSS utility workflow, breakpoints & design tokens',
+          'Mobile-first responsive design practice in the Computer Lab',
         ],
       },
       {
-        title: 'Chapter 03: JavaScript ES2024 & TypeScript',
+        title: 'Module 03: JavaScript ES2024 & TypeScript',
+        level: 'Intermediate',
         hours: '28 Hours',
         topics: [
-          'Closures, scope, promises, async/await & event loop',
-          'DOM manipulation, events & browser Fetch API',
-          'TypeScript interfaces, union types & generics',
-          'Modular code organization & debugging with DevTools',
+          'Variables, scope, closures, hoisting & arrow functions',
+          'Arrays & objects (map, filter, reduce, destructuring)',
+          'Promises, async/await, Fetch API & event loop',
+          'TypeScript interfaces, union types, generics & strict typing',
+          'Modular ES code organization & DevTools debugging',
         ],
       },
       {
-        title: 'Chapter 04: React Frontend Engineering',
+        title: 'Module 04: React Frontend Engineering',
+        level: 'Applied',
         hours: '32 Hours',
         topics: [
-          'Functional components, props & state management hooks',
-          'useEffect, custom hooks & Context API architecture',
-          'Client-side routing, protected pages & form validation',
-          'Integrating REST APIs with loading & error handling',
+          'Functional components, JSX, props & keyed list rendering',
+          'useState, controlled forms & immutable state updates',
+          'useEffect lifecycle, cleanup & API loading/error states',
+          'Custom hooks, Context API & role-based route protection',
+          'Building interactive dashboards & forms with Tailwind CSS',
         ],
       },
       {
-        title: 'Chapter 05: Node.js, Express, SQL Databases & Deployment',
-        hours: '36 Hours',
+        title: 'Module 05: Node.js, Express, Auth & SQL Databases',
+        level: 'Advanced',
+        hours: '32 Hours',
         topics: [
-          'Express middleware, REST route design & input validation',
-          'Relational database modeling with SQLite & PostgreSQL',
-          'Salted password hashing (scrypt) & Bearer token auth',
-          'Deploying full-stack apps to Vercel & cloud hosting',
+          'Express middleware pipeline & REST API design',
+          'Relational schema modeling, joins, indexes & UNIQUE constraints',
+          'Parameterized SQL queries to prevent SQL injection',
+          'Password hashing (scrypt + salt) & Bearer token auth',
+          'Server-side validation, error handling & payment webhooks',
+        ],
+      },
+      {
+        title: 'Module 06: Testing, Security & Production Deployment',
+        level: 'Capstone',
+        hours: '24 Hours',
+        topics: [
+          'Environment variables & keeping secrets strictly server-side',
+          'Type checking (tsc --noEmit) & production build optimization',
+          'Database indexing, query tuning & API health checks (/api/health)',
+          'Git workflows & deploying full-stack apps to Vercel/cloud',
+          'End-to-end capstone project & technical interview prep',
         ],
       },
     ],
@@ -85,59 +117,81 @@ const OFFICIAL_COURSES: CourseSeed[] = [
     slug: 'web-designing',
     name: 'Web Designing',
     description:
-      'Practical visual interface design and responsive frontend craftsmanship using Figma, HTML5, CSS3, Tailwind CSS, and interactive prototyping.',
+      'Complete visual interface and responsive web design journey from Beginner color/typography foundations to Advanced design systems and live client websites.',
     fee: 9500,
     duration: '8 Weeks',
     mode: 'Both',
     syllabus: [
       {
-        title: 'Chapter 01: Design Principles, Color & Typography',
+        title: 'Module 01: Design Principles, Color & Typography',
+        level: 'Beginner',
         hours: '12 Hours',
         topics: [
           'Visual hierarchy, spacing scales & alignment grids',
-          'Color theory, contrast ratios (WCAG AA) & brand palettes',
+          'Color theory, WCAG contrast ratios & brand palettes',
           'Google Fonts pairing & readable body typography',
-          'Analyzing real-world business websites',
+          'Effective whitespace & scannable page composition',
+          'Analyzing modern business websites',
         ],
       },
       {
-        title: 'Chapter 02: Wireframing & UI Prototyping in Figma',
+        title: 'Module 02: Wireframing & UI Prototyping in Figma',
+        level: 'Foundation',
         hours: '16 Hours',
         topics: [
-          'Frames, constraints & responsive auto-layout',
-          'Reusable component libraries & variants',
-          'Interactive click-through user flow prototypes',
-          'Exporting SVG icons, assets & developer handoff specs',
+          'Low-fidelity wireframes & user flow planning',
+          'Figma frames, constraints & responsive Auto Layout',
+          'Reusable component libraries & state variants',
+          'Interactive click-through prototypes',
+          'SVG/WebP asset export & developer handoff specs',
         ],
       },
       {
-        title: 'Chapter 03: HTML5 & Semantic Page Architecture',
+        title: 'Module 03: HTML5 & Semantic Page Architecture',
+        level: 'Intermediate',
         hours: '14 Hours',
         topics: [
           'Structuring headers, navbars, sections & footers',
-          'Contact forms, input types & validation patterns',
-          'Responsive images & SVG graphics integration',
-          'Clean markup standards',
+          'Accessible heading hierarchy (single <h1> outline)',
+          'Contact forms, input types & connected <label> tags',
+          'Responsive images with proper alt attributes',
+          'Clean semantic markup standards',
         ],
       },
       {
-        title: 'Chapter 04: Responsive CSS3 & Tailwind Styling',
-        hours: '18 Hours',
+        title: 'Module 04: Responsive CSS3 & Tailwind Styling',
+        level: 'Applied',
+        hours: '16 Hours',
         topics: [
           'Flexbox navbars, card grids & CSS Grid layouts',
-          'Hover transitions, subtle shadows & state styling',
+          'CSS units (rem, %, vw/vh) & fluid typography',
+          'Hover transitions, subtle shadows & object-fit images',
           'Mobile, tablet & desktop media queries',
-          'Tailwind CSS utility-first page builds',
+          'Tailwind CSS utility-first responsive builds',
         ],
       },
       {
-        title: 'Chapter 05: Portfolio Capstone & Live Hosting',
-        hours: '12 Hours',
+        title: 'Module 05: Design Systems, Micro-Interactions & UX Polish',
+        level: 'Advanced',
+        hours: '14 Hours',
+        topics: [
+          'Building scalable tokens, palettes & UI component kits',
+          'Micro-interactions, focus-visible states & keyboard navigation',
+          'Core Web Vitals: preventing Cumulative Layout Shift (CLS)',
+          'Dark/light theme balance & primary CTA prominence',
+          'Usability heuristics & accessibility audits',
+        ],
+      },
+      {
+        title: 'Module 06: Live Portfolio Capstone & Client Handoff',
+        level: 'Capstone',
+        hours: '14 Hours',
         topics: [
           'Designing & coding a multi-page business website',
-          'Cross-browser testing & mobile responsiveness audit',
-          'Optimizing image assets & page speed',
-          'Publishing live portfolio sites',
+          'Cross-device testing across mobile, tablet & desktop',
+          'Image optimization (WebP) & page-speed audits',
+          'Open Graph (og:title/image) social share previews',
+          'Publishing live portfolio case studies',
         ],
       },
     ],
@@ -146,59 +200,81 @@ const OFFICIAL_COURSES: CourseSeed[] = [
     slug: 'digital-marketing',
     name: 'Digital Marketing',
     description:
-      'Hands-on campaign strategy across Search Engine Optimization, Google Ads, Meta performance campaigns, analytics, and local business growth.',
+      'Complete growth marketing curriculum from Beginner funnels and SEO to Advanced Google/Meta Ads, GA4 analytics, retention automation, and client ROI reporting.',
     fee: 11000,
     duration: '10 Weeks',
     mode: 'Both',
     syllabus: [
       {
-        title: 'Chapter 01: Digital Marketing Strategy & Funnels',
+        title: 'Module 01: Digital Marketing Strategy & Funnels',
+        level: 'Beginner',
         hours: '12 Hours',
         topics: [
-          'Customer personas & buyer journey mapping',
-          'Awareness, consideration & conversion funnels',
-          'Competitor research & positioning analysis',
-          'Landing page conversion essentials',
+          'Buyer personas & customer journey mapping',
+          'Awareness, Consideration & Conversion funnels',
+          'Competitor research & unique value positioning',
+          'Landing page conversion rate & strong CTAs',
+          'Goal setting with measurable KPIs',
         ],
       },
       {
-        title: 'Chapter 02: Search Engine Optimization (SEO)',
-        hours: '18 Hours',
-        topics: [
-          'Keyword research & commercial search intent',
-          'On-page SEO: titles, headings, schema & internal links',
-          'Technical SEO: sitemaps, robots.txt & Core Web Vitals',
-          'Local SEO & Google Business Profile ranking',
-        ],
-      },
-      {
-        title: 'Chapter 03: Google Ads & Search Engine Marketing',
+        title: 'Module 02: Search Engine Optimization (SEO)',
+        level: 'Foundation',
         hours: '16 Hours',
         topics: [
-          'Search campaign structure, ad groups & match types',
-          'Writing high-CTR responsive search ads',
-          'Bidding strategies, quality score & negative keywords',
-          'Conversion tracking setup',
+          'Keyword research & commercial search intent',
+          'On-page SEO: titles, headings, schema & meta descriptions',
+          'Technical SEO: sitemap.xml, robots.txt & Core Web Vitals',
+          'Local SEO & Google Business Profile Maps ranking',
+          'Internal linking & authority building',
         ],
       },
       {
-        title: 'Chapter 04: Social Media & Meta Ads Manager',
-        hours: '18 Hours',
+        title: 'Module 03: Google Ads & Search Engine Marketing',
+        level: 'Intermediate',
+        hours: '16 Hours',
+        topics: [
+          'PPC campaign structure, ad groups & bidding',
+          'Exact, Phrase & Broad match types + Negative keywords',
+          'Writing high-CTR responsive search ads',
+          'Quality Score optimization & landing page alignment',
+          'Conversion tracking & budget pacing',
+        ],
+      },
+      {
+        title: 'Module 04: Social Media & Meta Ads Manager',
+        level: 'Applied',
+        hours: '16 Hours',
         topics: [
           'Instagram, Facebook, LinkedIn & YouTube content calendars',
-          'Meta Pixel, custom audiences & lookalike targeting',
-          'Lead generation forms & WhatsApp click-to-chat ads',
-          'A/B creative testing & ROAS analysis',
+          'Meta Pixel setup, custom & lookalike audiences',
+          'Lead forms & click-to-WhatsApp inquiry ads',
+          'A/B creative testing & ROAS optimization',
+          'Video reel hooks & audience targeting',
         ],
       },
       {
-        title: 'Chapter 05: Google Analytics (GA4) & Reporting',
+        title: 'Module 05: Analytics (GA4), UTMs & Automation',
+        level: 'Advanced',
+        hours: '14 Hours',
+        topics: [
+          'GA4 event-based tracking & conversion funnels',
+          'UTM parameter tagging for source/campaign clarity',
+          'CPL (Cost Per Lead) & remarketing warm audiences',
+          'Automated email drip & WhatsApp retention sequences',
+          'Auditing campaign drop-offs',
+        ],
+      },
+      {
+        title: 'Module 06: Attribution, CLV & Client Growth Capstone',
+        level: 'Capstone',
         hours: '12 Hours',
         topics: [
-          'GA4 traffic acquisition & event tracking',
-          'UTM campaign tagging & attribution models',
-          'Email & retention marketing automation',
-          'Building monthly client performance reports',
+          'Combining SEO + Paid Ads for sustainable growth',
+          'Customer Lifetime Value (CLV) & acquisition economics',
+          'Attribution modeling across multi-channel touchpoints',
+          'Email deliverability & list hygiene best practices',
+          'Building a complete monthly client ROI report',
         ],
       },
     ],
@@ -207,59 +283,81 @@ const OFFICIAL_COURSES: CourseSeed[] = [
     slug: 'computer-basics',
     name: 'Computer Basics',
     description:
-      'Foundational computer literacy designed for beginners: operating systems, file management, touch typing, safe internet usage, and digital productivity.',
+      'Step-by-step computer literacy from Beginner hardware and Windows basics to typing, internet, email, cyber safety, backups, and online citizen services.',
     fee: 3500,
     duration: '4 Weeks',
     mode: 'In-person',
     syllabus: [
       {
-        title: 'Chapter 01: Computer Hardware & Peripheral Setup',
+        title: 'Module 01: Computer Hardware & Safe Operation',
+        level: 'Beginner',
         hours: '8 Hours',
         topics: [
-          'CPU, RAM, SSD/HDD storage & motherboard overview',
-          'Input/output devices, printers & USB drives',
-          'Proper startup, shutdown & power safety habits',
-          'Connecting monitors, keyboards & mice',
+          'CPU, RAM (volatile), SSD/HDD storage & motherboard',
+          'Input devices (keyboard, mouse) vs output devices',
+          'Printers, scanners & USB flash drive handling',
+          'Proper startup, shutdown & power surge safety',
+          'Desktop ergonomics & lab etiquette',
         ],
       },
       {
-        title: 'Chapter 02: Windows Operating System & File Management',
+        title: 'Module 02: Windows OS & File Management',
+        level: 'Foundation',
         hours: '10 Hours',
         topics: [
-          'Desktop, taskbar, Start menu & system settings',
-          'Creating folders, copying, moving & zipping files',
-          'Installing/uninstalling trusted software safely',
-          'Managing storage & USB backups',
+          'Desktop, taskbar, Start menu & Settings overview',
+          'File Explorer (Win + E): folders, copy, move & rename',
+          'Essential shortcuts: Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+Z',
+          'Compressing & extracting .zip archives',
+          'Safely installing/uninstalling apps from Settings',
         ],
       },
       {
-        title: 'Chapter 03: English & Telugu Typing Skills',
+        title: 'Module 03: English & Telugu Typing Mastery',
+        level: 'Intermediate',
         hours: '10 Hours',
         topics: [
-          'Home-row finger placement & posture',
-          'Speed & accuracy drills for English keyboarding',
-          'Essential keyboard shortcuts (Ctrl+C/V/Z/S/F)',
-          'Introduction to Telugu phonetic & InScript typing',
+          'Home-row finger placement (ASDF / JKL;) & posture',
+          'Accuracy-first English touch typing drills',
+          'Productivity shortcuts: Ctrl+S, Ctrl+F, Ctrl+P',
+          'Telugu phonetic & InScript keyboard setup',
+          'Typing formal letters and applications',
         ],
       },
       {
-        title: 'Chapter 04: Internet Browsing, Email & Cloud Storage',
+        title: 'Module 04: Internet Browsing, Gmail & Google Drive',
+        level: 'Applied',
         hours: '10 Hours',
         topics: [
-          'Web browsers, tabs, bookmarks & PDF downloads',
-          'Effective Google search techniques',
-          'Creating & managing a professional Gmail account',
-          'Google Drive file upload & link sharing',
+          'Browser tabs (Ctrl+T), bookmarks, HTTPS padlock & downloads',
+          'Effective Google search tips & safe sites',
+          'Gmail: Compose, CC/BCC, attachments & signatures',
+          'Google Drive folders, cloud upload & safe sharing',
+          'Viewer vs Editor access permissions',
         ],
       },
       {
-        title: 'Chapter 05: Cyber Safety & Online Citizen Services',
+        title: 'Module 05: Cyber Safety & Safe Digital Payments',
+        level: 'Advanced',
         hours: '8 Hours',
         topics: [
-          'Strong passwords & two-factor authentication (2FA)',
-          'Spotting phishing links, OTP scams & fake calls',
-          'Safe UPI & online banking awareness',
-          'Accessing e-governance & educational portals',
+          'Strong unique passwords & Two-Factor Authentication (2FA)',
+          'Spotting phishing links, fake KYC SMS & OTP scams',
+          'Safe UPI awareness (PIN only when sending money)',
+          'Recognizing secure banking sites',
+          'Protecting privacy on shared devices',
+        ],
+      },
+      {
+        title: 'Module 06: Backups, PDFs & Online Citizen Services',
+        level: 'Capstone',
+        hours: '8 Hours',
+        topics: [
+          '3-2-1 backup habit using external & cloud drives',
+          'Keeping OS/browsers updated for security patches',
+          'Locking sessions on shared lab PCs (Win + L)',
+          'Creating & sharing layout-safe PDF documents',
+          'Using official .gov.in / .nic.in e-governance portals',
         ],
       },
     ],
@@ -268,59 +366,81 @@ const OFFICIAL_COURSES: CourseSeed[] = [
     slug: 'ms-office',
     name: 'MS Office',
     description:
-      'Workplace mastery of Microsoft Word, Excel formulas and pivot tables, PowerPoint presentation design, and Outlook professional workflows.',
+      'Complete workplace MS Office mastery from Beginner Word documents to Advanced Excel XLOOKUP, Pivot Tables, Power Query, Dashboards, PowerPoint, and Outlook.',
     fee: 4500,
     duration: '6 Weeks',
     mode: 'Both',
     syllabus: [
       {
-        title: 'Chapter 01: Microsoft Word Professional Documents',
+        title: 'Module 01: Microsoft Word Professional Documents',
+        level: 'Beginner',
         hours: '10 Hours',
         topics: [
-          'Formatting styles, headings & table of contents',
-          'Page margins, headers, footers & section breaks',
-          'Designing tables, resumes & business letters',
+          'Heading styles & automatic Table of Contents',
+          'Section breaks, margins, headers & footers',
+          'Tables, resumes, business letters & Ctrl+A shortcuts',
           'Mail Merge for bulk letters & certificates',
+          'Track Changes & review comments for teams',
         ],
       },
       {
-        title: 'Chapter 02: Microsoft Excel Core & Formulas',
-        hours: '14 Hours',
+        title: 'Module 02: Microsoft Excel Core & Formulas',
+        level: 'Foundation',
+        hours: '12 Hours',
         topics: [
-          'Worksheets, cell formatting & number types',
-          'SUM, AVERAGE, COUNTIF, SUMIF & nested IF logic',
-          'Text, Date & Logical worksheet functions',
-          'Print scaling & freeze panes for large sheets',
+          'Worksheets, formatting, number types & Freeze Panes',
+          'SUM, AVERAGE, COUNT, MIN, MAX & formulas (=)',
+          'IF, COUNTIF, SUMIF & nested logic',
+          'Relative vs Absolute cell references ($A$1)',
+          'Text, Date & Print scaling essentials',
         ],
       },
       {
-        title: 'Chapter 03: Advanced Excel Lookups & Pivot Tables',
+        title: 'Module 03: Advanced Excel Lookups & Pivot Tables',
+        level: 'Intermediate',
         hours: '14 Hours',
         topics: [
           'VLOOKUP, XLOOKUP & INDEX-MATCH lookups',
-          'Data validation dropdowns & conditional formatting',
-          'Building Pivot Tables & Pivot Charts',
-          'Removing duplicates & cleaning CSV datasets',
+          'Data Validation dropdowns & input rules',
+          'Conditional Formatting visual highlights',
+          'Pivot Tables & Pivot Charts summarization',
+          'Remove Duplicates & basic CSV cleanup',
         ],
       },
       {
-        title: 'Chapter 04: Microsoft PowerPoint Presentations',
+        title: 'Module 04: Microsoft PowerPoint Presentations',
+        level: 'Applied',
         hours: '10 Hours',
         topics: [
-          'Slide Master templates & consistent layouts',
-          'SmartArt diagrams, tables & embedded charts',
-          'Clean transitions, speaker notes & presenter view',
-          'Exporting decks to PDF & video',
+          'Slide Master global themes & brand templates',
+          'SmartArt diagrams, charts & concise slide design',
+          'Clean transitions, Presenter View & speaker notes',
+          'Slideshow shortcuts (F5) & timing rehearsal',
+          'Exporting decks cleanly to PDF & video',
         ],
       },
       {
-        title: 'Chapter 05: Microsoft Outlook & Office Productivity',
+        title: 'Module 05: Microsoft Outlook & Workplace Integration',
+        level: 'Advanced',
         hours: '8 Hours',
         topics: [
-          'Professional email formatting, CC/BCC & signatures',
-          'Calendar invites, reminders & recurring meetings',
-          'Inbox rules, folders & attachment management',
-          'Cross-app integration between Word, Excel & PPT',
+          'Professional email etiquette, TO/CC/BCC & subjects',
+          'Inbox rules, categories & automated filing',
+          'Calendar invites & recurring team meetings',
+          'Linking live Excel charts into PowerPoint decks',
+          'Cross-app Office workflows',
+        ],
+      },
+      {
+        title: 'Module 06: Excel Dashboards, Power Query & Automation',
+        level: 'Capstone',
+        hours: '10 Hours',
+        topics: [
+          'Power Query repeatable data cleanup & imports',
+          'Interactive Slicers & executive KPI dashboards',
+          'Handling formula errors (#N/A) cleanly with IFERROR',
+          'Workbook protection & final print-preview QA',
+          'Real-world office reporting capstone project',
         ],
       },
     ],
@@ -329,59 +449,81 @@ const OFFICIAL_COURSES: CourseSeed[] = [
     slug: 'tally',
     name: 'Tally',
     description:
-      'Complete computerized accounting with TallyPrime: voucher entry, inventory control, GST billing, TDS returns, payroll, and financial reporting.',
+      'Complete computerized accounting in TallyPrime from Beginner double-entry rules to Advanced GST returns, TDS, inventory, payroll, audit trail, and final accounts.',
     fee: 6500,
     duration: '8 Weeks',
     mode: 'In-person',
     syllabus: [
       {
-        title: 'Chapter 01: Accounting Principles & TallyPrime Setup',
+        title: 'Module 01: Accounting Principles & TallyPrime Setup',
+        level: 'Beginner',
         hours: '12 Hours',
         topics: [
-          'Golden rules of accounting & double-entry system',
-          'Creating & configuring a company in TallyPrime',
-          'Chart of accounts, primary groups & ledger creation',
-          'Entering opening balances accurately',
+          'Double-entry system & Golden Rules of accounting',
+          'Creating & managing companies in TallyPrime (Alt+K)',
+          'Primary groups: Sundry Debtors vs Sundry Creditors',
+          'Ledgers, chart of accounts & opening balances',
+          'Understanding Gateway of Tally navigation',
         ],
       },
       {
-        title: 'Chapter 02: Day-to-Day Voucher Entry & Banking',
+        title: 'Module 02: Voucher Entry & Bank Reconciliation',
+        level: 'Foundation',
         hours: '14 Hours',
         topics: [
-          'Contra, Payment, Receipt & Journal vouchers',
-          'Sales, Purchase, Debit Note & Credit Note entries',
-          'Bill-wise party tracking & outstanding payables',
+          'Contra (F4), Payment (F5), Receipt (F6) & Journal (F7)',
+          'Sales (F8), Purchase (F9), Credit Note & Debit Note',
+          'Bill-wise party tracking & outstanding reports',
           'Cheque printing & Bank Reconciliation Statements (BRS)',
+          'Day Book verification',
         ],
       },
       {
-        title: 'Chapter 03: Inventory & Godown Management',
+        title: 'Module 03: Inventory, Godowns & Stock Control',
+        level: 'Intermediate',
         hours: '12 Hours',
         topics: [
-          'Stock groups, categories, units & stock items',
-          'Multiple godowns & stock transfer entries',
-          'Batch numbers, expiry dates & reorder levels',
-          'Purchase order & sales order processing',
+          'Stock groups, categories, items & Units of Measure',
+          'Multiple Godowns/Locations & Stock Journals (Alt+F7)',
+          'Batch-wise tracking, manufacturing & expiry dates',
+          'Reorder levels & stockout prevention',
+          'Purchase/Sales order workflows',
         ],
       },
       {
-        title: 'Chapter 04: GST Billing, E-Invoicing & TDS',
+        title: 'Module 04: GST Billing, GSTR Returns & TDS',
+        level: 'Applied',
         hours: '16 Hours',
         topics: [
-          'Enabling GST & configuring HSN/SAC codes',
-          'Intra-state (CGST/SGST) & inter-state (IGST) invoices',
-          'Generating GSTR-1, GSTR-2B & GSTR-3B summaries',
-          'TDS deduction, challan entry & compliance basics',
+          'Enabling GST & mapping HSN/SAC codes accurately',
+          'Intra-state (CGST/SGST) vs Inter-state (IGST) invoices',
+          'GSTR-1, GSTR-2B & GSTR-3B return summaries',
+          'E-invoicing & E-way bill essentials',
+          'TDS deduction, challans & compliance',
         ],
       },
       {
-        title: 'Chapter 05: Payroll, Final Accounts & Data Security',
+        title: 'Module 05: Payroll, Final Accounts & Security',
+        level: 'Advanced',
         hours: '12 Hours',
         topics: [
-          'Employee attendance, pay heads & payslip generation',
-          'Trial Balance, Profit & Loss A/c & Balance Sheet',
-          'Cash flow, ratio analysis & audit exports',
-          'TallyVault password security & backup/restore',
+          'Payroll: attendance, Pay Heads & payslip generation',
+          'Trial Balance arithmetic accuracy checks',
+          'Profit & Loss Account & Balance Sheet preparation',
+          'TallyVault encryption & company user security',
+          'Role-based access controls',
+        ],
+      },
+      {
+        title: 'Module 06: Ratio Analysis, Audit Trail & Year-End Close',
+        level: 'Capstone',
+        hours: '10 Hours',
+        topics: [
+          'Ratio Analysis for liquidity, solvency & profitability',
+          'Cash Flow statements & working capital review',
+          'Edit Log / Audit Trail statutory compliance',
+          'Automated backup & disaster restore drills',
+          'Complete financial year-end reconciliation capstone',
         ],
       },
     ],
@@ -390,59 +532,81 @@ const OFFICIAL_COURSES: CourseSeed[] = [
     slug: 'hardware-and-networking',
     name: 'Hardware and Networking',
     description:
-      'Practical PC assembly, motherboard diagnostics, OS installation, structured LAN cabling, router configuration, and network troubleshooting.',
+      'Hands-on PC hardware and networking from Beginner component assembly to Advanced IP subnetting, VLAN switching, router security, and rack diagnostics.',
     fee: 10500,
     duration: '10 Weeks',
     mode: 'In-person',
     syllabus: [
       {
-        title: 'Chapter 01: PC Components & Architecture',
-        hours: '14 Hours',
+        title: 'Module 01: PC Components & ESD Safety',
+        level: 'Beginner',
+        hours: '12 Hours',
         topics: [
-          'Motherboard chipsets, CPU sockets & power rails',
-          'DDR4/DDR5 RAM, NVMe SSD & PSU wattage sizing',
-          'ESD safety & multimeter voltage testing',
-          'Laptop vs desktop internal teardown overview',
+          'CPU sockets, motherboard chipsets & compatibility',
+          'PSU wattage sizing & AC-to-DC rails testing',
+          'DDR4/DDR5 RAM, M.2 NVMe SSD & HDD overview',
+          'ESD wrist strap safety & digital multimeter basics',
+          'Desktop vs laptop internal architecture',
         ],
       },
       {
-        title: 'Chapter 02: Desktop Assembly & BIOS/UEFI Diagnostics',
+        title: 'Module 02: Desktop Assembly & BIOS/UEFI Diagnostics',
+        level: 'Foundation',
         hours: '16 Hours',
         topics: [
-          'Step-by-step full PC build in the Computer Lab',
-          'UEFI/BIOS settings, boot order & Secure Boot',
-          'Beep codes, POST errors & thermal paste maintenance',
-          'RAM & storage health stress testing',
+          'Step-by-step full desktop PC build in the Computer Lab',
+          'Thermal paste application & airflow cooling setup',
+          'POST sequence, beep codes & blank-screen troubleshooting',
+          'UEFI/BIOS boot order & Secure Boot configuration',
+          'RAM & storage stress-test verification',
         ],
       },
       {
-        title: 'Chapter 03: OS Installation, Drivers & Recovery',
+        title: 'Module 03: OS Deployment, Drivers & Recovery',
+        level: 'Intermediate',
         hours: '14 Hours',
         topics: [
-          'GPT/MBR disk partitioning & Windows/Linux setup',
-          'Dual-boot configuration & chipset driver setup',
-          'System restore points, disk cloning & data recovery',
-          'Malware removal & workstation hardening',
+          'GPT vs MBR partitioning & Windows/Linux installation',
+          'Chipset, GPU, audio & LAN driver configuration',
+          'System Restore Points & Safe Mode malware cleanup',
+          'Disk cloning for fast SSD migration',
+          'Workstation hardening & backup tools',
         ],
       },
       {
-        title: 'Chapter 04: Structured Cabling & LAN Fundamentals',
+        title: 'Module 04: OSI Model, Cat6 Cabling & IPv4',
+        level: 'Applied',
         hours: '16 Hours',
         topics: [
           'OSI 7-layer model & TCP/IP protocol suite',
-          'IPv4 addressing, subnetting & CIDR notation',
-          'Cat6 straight/crossover RJ45 crimping & testing',
-          'Patch panels, managed switches & VLAN basics',
+          'IPv4 32-bit addressing, subnet masks & CIDR',
+          'Cat6 T568B straight-through RJ45 crimping & testing',
+          'Switches, routers & Layer 2 vs Layer 3 roles',
+          'Hands-on LAN patch cable lab',
         ],
       },
       {
-        title: 'Chapter 05: Routing, Wi-Fi Security & Troubleshooting',
-        hours: '16 Hours',
+        title: 'Module 05: Routing, DHCP, DNS & Wi-Fi Security',
+        level: 'Advanced',
+        hours: '14 Hours',
         topics: [
-          'Configuring SOHO routers, DHCP & DNS servers',
-          'WPA3 Wi-Fi security, MAC filtering & port forwarding',
-          'Network diagnostics: ping, tracert, ipconfig & nslookup',
-          'Shared printers & office LAN setup project',
+          'SOHO router configuration, NAT & port forwarding',
+          'DHCP automatic IP leasing & DNS domain resolution',
+          'WPA3 / WPA2-AES Wi-Fi encryption & MAC filtering',
+          'CLI diagnostics: ping & ipconfig /all',
+          'Shared printers & office workgroup setup',
+        ],
+      },
+      {
+        title: 'Module 06: VLANs, Structured Racks & Diagnostics Capstone',
+        level: 'Capstone',
+        hours: '14 Hours',
+        topics: [
+          'Managed switches & department/guest VLAN isolation',
+          'Patch panels, rack cable management & labeling',
+          'Advanced troubleshooting: tracert & nslookup',
+          'UPS power backup & surge protection sizing',
+          'Complete small-office LAN deployment capstone',
         ],
       },
     ],
@@ -451,59 +615,81 @@ const OFFICIAL_COURSES: CourseSeed[] = [
     slug: 'c-programming',
     name: 'C',
     description:
-      'Core procedural programming in C: control structures, functions, pointers, memory management, structures, and foundational algorithmic thinking.',
+      'Complete procedural systems programming in C from Beginner syntax and loops to Advanced pointers, dynamic heap memory, structs, files, and data structures.',
     fee: 5000,
     duration: '6 Weeks',
     mode: 'Both',
     syllabus: [
       {
-        title: 'Chapter 01: C Language Basics & Compilation',
+        title: 'Module 01: C Language Basics & Compilation',
+        level: 'Beginner',
         hours: '10 Hours',
         topics: [
-          'GCC compilation pipeline & header files',
-          'Variables, primitive data types & format specifiers',
-          'Arithmetic, relational, logical & bitwise operators',
-          'Standard input/output with scanf and printf',
+          'Program structure, main() & GCC compilation pipeline',
+          'Header files (<stdio.h>), variables & data types',
+          'Format specifiers (%d, %f, %c, %s) in printf/scanf',
+          'Address operator (&) & basic arithmetic expressions',
+          'Clean coding style & compiler warnings',
         ],
       },
       {
-        title: 'Chapter 02: Control Flow & Iterative Loops',
+        title: 'Module 02: Operators, Control Flow & Loops',
+        level: 'Foundation',
         hours: '10 Hours',
         topics: [
+          'Assignment (=) vs equality (==), logical & bitwise ops',
           'if-else ladders, nested conditions & switch-case',
-          'for, while & do-while loop patterns',
-          'break, continue & nested pattern printing drills',
-          'Tracing dry-runs to eliminate off-by-one bugs',
+          'for, while & do-while (runs at least once) loops',
+          'break, continue & pattern-printing drills',
+          'Dry-run tracing to eliminate off-by-one bugs',
         ],
       },
       {
-        title: 'Chapter 03: Functions, Recursion & Storage Classes',
+        title: 'Module 03: Functions, Recursion & Storage Classes',
+        level: 'Intermediate',
         hours: '12 Hours',
         topics: [
-          'Function declarations, parameters & return values',
-          'Call by value vs call by reference',
-          'Recursive problem solving & call stack trace',
-          'auto, static, extern & register storage classes',
+          'Function prototypes, arguments & return values',
+          'Call by value vs call by reference semantics',
+          'Recursion, base cases & preventing stack overflow',
+          'Storage classes: auto, static, extern & register',
+          'Modular multi-function program design',
         ],
       },
       {
-        title: 'Chapter 04: Arrays, Strings & Pointers',
+        title: 'Module 04: Arrays, Strings & Dynamic Pointers',
+        level: 'Applied',
         hours: '14 Hours',
         topics: [
-          '1D & 2D matrix operations & searching/sorting',
-          'Null-terminated strings & string.h functions',
-          'Pointer arithmetic, pointer-to-pointer & arrays',
-          'Dynamic memory allocation (malloc, calloc, realloc, free)',
+          'Zero-based 1D/2D arrays & matrix algorithms',
+          'Null-terminated (\\0) strings & string.h helpers',
+          'Pointer arithmetic, dereferencing (*) & double pointers',
+          'Heap allocation: malloc(), calloc(), realloc()',
+          'Releasing memory safely with free() to prevent leaks',
         ],
       },
       {
-        title: 'Chapter 05: Structures, Unions & File Handling',
+        title: 'Module 05: Structures, Unions & File Handling',
+        level: 'Advanced',
         hours: '12 Hours',
         topics: [
-          'struct definitions, typedef & nested structures',
-          'Arrays of structures & self-referential linked lists',
-          'Unions, enums & preprocessor macros',
-          'Reading/writing text and binary files with fopen/fread',
+          'struct definitions, typedef & arrow operator (->)',
+          'Arrays of structs & real-world record modeling',
+          'Unions (shared memory), enums & preprocessor macros',
+          'File I/O streams: fopen(), fread(), fwrite(), fprintf()',
+          'Proper flushing & closing with fclose()',
+        ],
+      },
+      {
+        title: 'Module 06: Linked Lists, Algorithms & Memory Safety',
+        level: 'Capstone',
+        hours: '12 Hours',
+        topics: [
+          'Avoiding dangling pointers (setting NULL after free)',
+          'Singly linked lists using self-referential structs',
+          'Searching (Binary Search O(log n)) & sorting basics',
+          'Header include guards (#ifndef/#define/#endif)',
+          'sizeof() & mini CLI student-records capstone',
         ],
       },
     ],
@@ -512,59 +698,81 @@ const OFFICIAL_COURSES: CourseSeed[] = [
     slug: 'cpp-programming',
     name: 'C++',
     description:
-      'Object-oriented programming and Standard Template Library (STL) mastery in C++ for software engineering interviews and competitive coding.',
+      'Complete modern C++ OOP and DSA mastery from Beginner streams and references to Advanced polymorphism, smart pointers, STL containers, and interview algorithms.',
     fee: 6000,
     duration: '8 Weeks',
     mode: 'Both',
     syllabus: [
       {
-        title: 'Chapter 01: Modern C++ Foundations',
+        title: 'Module 01: Modern C++ Foundations',
+        level: 'Beginner',
         hours: '10 Hours',
         topics: [
-          'Namespaces, cin/cout streams & auto type inference',
-          'References vs pointers & const correctness',
-          'Function overloading & default arguments',
-          'Inline functions & range-based loops',
+          'std::cin, std::cout streams & namespaces',
+          'References (aliases) vs raw pointers & const',
+          'Function overloading & default parameters',
+          'auto compile-time type inference & range-based loops',
+          'Modern C++ compilation flags',
         ],
       },
       {
-        title: 'Chapter 02: Classes, Objects & Encapsulation',
+        title: 'Module 02: Classes, Objects & Encapsulation',
+        level: 'Foundation',
         hours: '12 Hours',
         topics: [
-          'Access specifiers (public, private, protected)',
-          'Constructors, copy constructors & destructors',
-          'this pointer, static members & friend functions',
-          'RAII & dynamic memory safety in classes',
+          'Access specifiers: public, private & protected',
+          'Constructors, copy constructors & initialization lists',
+          'Destructors (~Class) & RAII resource safety',
+          'this pointer, static class members & friend access',
+          'Designing clean encapsulated models',
         ],
       },
       {
-        title: 'Chapter 03: Inheritance & Polymorphism',
+        title: 'Module 03: Inheritance & Polymorphism',
+        level: 'Intermediate',
         hours: '14 Hours',
         topics: [
           'Single, multilevel & multiple inheritance',
-          'Compile-time polymorphism & operator overloading',
-          'Virtual functions, vtable & runtime polymorphism',
-          'Abstract base classes & pure virtual interfaces',
+          'Operator overloading for expressive custom types',
+          'virtual functions, vtable & runtime polymorphism',
+          'Pure virtual (= 0) abstract interfaces',
+          'Virtual destructors for safe base-pointer deletion',
         ],
       },
       {
-        title: 'Chapter 04: Templates, Exception Handling & File Streams',
-        hours: '10 Hours',
+        title: 'Module 04: Templates, Smart Pointers & File I/O',
+        level: 'Applied',
+        hours: '12 Hours',
         topics: [
-          'Function templates & generic class templates',
-          'try, catch, throw & custom exception classes',
-          'Smart pointers (unique_ptr, shared_ptr) overview',
-          'ifstream & ofstream file I/O',
+          'Generic function & class templates',
+          'Exceptions: try, catch, throw & custom error classes',
+          'Smart pointers: std::unique_ptr & std::shared_ptr',
+          'File streams: std::ifstream & std::ofstream',
+          'Writing leak-free modern C++',
         ],
       },
       {
-        title: 'Chapter 05: Standard Template Library (STL) & DSA Drills',
-        hours: '16 Hours',
+        title: 'Module 05: Standard Template Library (STL)',
+        level: 'Advanced',
+        hours: '14 Hours',
         topics: [
-          'Containers: vector, deque, list, stack & queue',
-          'Associative containers: map, unordered_map & set',
-          'Iterators, custom comparators & sort algorithms',
-          'Interview problem solving with time-complexity analysis',
+          'Contiguous std::vector, deque & list containers',
+          'std::unordered_map O(1) hashing vs ordered std::map',
+          'FIFO std::queue & unique sorted std::set',
+          'Iterators & O(n log n) std::sort algorithms',
+          'Choosing optimal STL containers',
+        ],
+      },
+      {
+        title: 'Module 06: Move Semantics, Lambdas & DSA Interviews',
+        level: 'Capstone',
+        hours: '14 Hours',
+        topics: [
+          'Passing large containers via const reference (const&)',
+          'LIFO std::stack & lambda custom comparators',
+          'Move semantics (std::move) for zero-copy efficiency',
+          'Graph traversal: BFS shortest path on unweighted graphs',
+          'Timed coding interview & DSA capstone drills',
         ],
       },
     ],
@@ -573,59 +781,81 @@ const OFFICIAL_COURSES: CourseSeed[] = [
     slug: 'python',
     name: 'Python',
     description:
-      'Versatile Python programming from core syntax and automation scripts to object-oriented design, data handling, and backend API scripting.',
+      'Complete Python engineering from Beginner syntax and data structures to Advanced OOP, APIs, SQLite, NumPy/Pandas analytics, decorators, testing, and FastAPI.',
     fee: 8500,
     duration: '8 Weeks',
     mode: 'Both',
     syllabus: [
       {
-        title: 'Chapter 01: Python Syntax, Variables & Control Logic',
+        title: 'Module 01: Python Syntax, Variables & Functions',
+        level: 'Beginner',
         hours: '12 Hours',
         topics: [
-          'Installing Python, VS Code & virtual environments',
-          'Dynamic typing, strings, slicing & f-strings',
-          'Conditionals, loops & clean indentation style',
-          'Functions, *args, **kwargs & lambda expressions',
+          'Python setup, VS Code & isolated virtual envs (venv)',
+          'Indentation blocks, dynamic typing & f-strings',
+          'String slicing, conditionals & loops',
+          'Functions, default args, *args & **kwargs',
+          'Lambda expressions & clean PEP 8 style',
         ],
       },
       {
-        title: 'Chapter 02: Core Data Structures & Comprehensions',
+        title: 'Module 02: Core Data Structures & Generators',
+        level: 'Foundation',
         hours: '12 Hours',
         topics: [
-          'Lists, tuples, sets & dictionaries in depth',
-          'List, set & dictionary comprehensions',
-          'Iterators, generators & yield keyword',
-          'Built-in map, filter, zip & enumerate utilities',
+          'Lists, immutable tuples, unique sets & dictionaries',
+          'Safe dictionary lookups with .get()',
+          'List, set & dict comprehensions',
+          'Lazy generators using the yield keyword',
+          'Built-in zip, enumerate, map & filter helpers',
         ],
       },
       {
-        title: 'Chapter 03: Object-Oriented Python & Modules',
+        title: 'Module 03: Object-Oriented Python & Packages',
+        level: 'Intermediate',
+        hours: '12 Hours',
+        topics: [
+          'Classes, __init__, self & dunder methods',
+          '@dataclass boilerplate reduction & inheritance',
+          'Exception handling: try / except / else / finally',
+          'Modules, pip & reproducible requirements.txt',
+          'Structuring clean multi-file packages',
+        ],
+      },
+      {
+        title: 'Module 04: Files, Automation, APIs & SQLite',
+        level: 'Applied',
         hours: '14 Hours',
         topics: [
-          'Classes, __init__, dunder methods & dataclasses',
-          'Inheritance, composition & polymorphism',
-          'Exception handling (try/except/finally) & custom errors',
-          'Packages, pip dependencies & modular codebases',
+          'Context managers (with open) for safe file I/O',
+          'JSON, CSV & Excel automation scripts',
+          'Cross-platform file paths with pathlib',
+          'REST API consumption with the requests library',
+          'Relational persistence using sqlite3',
         ],
       },
       {
-        title: 'Chapter 04: Files, Automation & External APIs',
+        title: 'Module 05: Data Analysis with NumPy & Pandas',
+        level: 'Advanced',
         hours: '14 Hours',
         topics: [
-          'Reading & writing CSV, JSON & Excel spreadsheets',
-          'Automating file organization & email scripts',
-          'Consuming REST APIs with the requests library',
-          'SQLite database operations with sqlite3',
+          'NumPy vectorized arrays & numerical operations',
+          'Pandas DataFrames: head(), filtering & sorting',
+          'Cleaning missing NaN values with fillna()',
+          'Aggregations & reporting with groupby()',
+          'Exporting analyzed Excel/CSV reports',
         ],
       },
       {
-        title: 'Chapter 05: Data Analysis & Capstone Project',
-        hours: '16 Hours',
+        title: 'Module 06: Decorators, Testing & FastAPI Capstone',
+        level: 'Capstone',
+        hours: '14 Hours',
         topics: [
-          'NumPy arrays & vectorized calculations',
-          'Pandas DataFrames: filtering, grouping & merging',
-          'Basic visualization & report generation',
-          'End-to-end Python automation capstone',
+          'Custom @decorators for auth, timing & logging',
+          'Type hints & automated unit testing with pytest',
+          'Building fast REST APIs using FastAPI / Flask',
+          'Secure secrets handling with os.environ / .env',
+          'End-to-end Python automation & API capstone',
         ],
       },
     ],
@@ -634,59 +864,81 @@ const OFFICIAL_COURSES: CourseSeed[] = [
     slug: 'angular-js',
     name: 'Angular JS',
     description:
-      'Structured enterprise web application development using Angular components, TypeScript services, RxJS reactive streams, and form validation.',
+      'Enterprise Angular development from Beginner CLI/TypeScript fundamentals to Advanced RxJS streams, route guards, reactive forms, Signals, AOT, and deployment.',
     fee: 9000,
     duration: '8 Weeks',
     mode: 'Online',
     syllabus: [
       {
-        title: 'Chapter 01: TypeScript & Angular CLI Workspace',
+        title: 'Module 01: TypeScript & Angular CLI Workspace',
+        level: 'Beginner',
         hours: '12 Hours',
         topics: [
-          'TypeScript classes, decorators & strict types',
-          'Scaffolding projects with Angular CLI',
-          'Understanding standalone components & modules',
-          'Templates, interpolation & property/event binding',
+          'TypeScript strict types & class decorators (@Component)',
+          'Scaffolding apps via Angular CLI (ng new)',
+          'Interpolation {{ }} & property [ ] / event ( ) binding',
+          'Component structure: template, styles & logic',
+          'Serving & inspecting apps with DevTools',
         ],
       },
       {
-        title: 'Chapter 02: Directives, Pipes & Component Communication',
-        hours: '14 Hours',
+        title: 'Module 02: Control Flow, Pipes & Communication',
+        level: 'Foundation',
+        hours: '12 Hours',
         topics: [
-          'Structural directives (@if, @for) & attribute directives',
-          'Built-in & custom transformation pipes',
-          '@Input, @Output & EventEmitter parent-child flows',
+          'Modern @if / @for (with track) template control flow',
+          'Parent-to-child @Input() / signal input() passing',
+          'Child-to-parent @Output() EventEmitter events',
+          'Built-in & custom transformation Pipes',
           'Component lifecycle hooks (ngOnInit, ngOnDestroy)',
         ],
       },
       {
-        title: 'Chapter 03: Services, Dependency Injection & RxJS',
+        title: 'Module 03: Services, DI, RxJS & HttpClient',
+        level: 'Intermediate',
         hours: '16 Hours',
         topics: [
-          'Injectable services & hierarchical DI',
-          'Observables, Subjects & BehaviorSubjects',
-          'RxJS operators: map, switchMap, debounceTime & catchError',
-          'Consuming REST APIs via HttpClient',
+          'Singleton services & Dependency Injection (DI)',
+          'RxJS Observables, map, filter & switchMap',
+          'async pipe for automatic subscription cleanup',
+          'Typed REST API calls via HttpClient',
+          'Global error handling strategies',
         ],
       },
       {
-        title: 'Chapter 04: Routing, Route Guards & Reactive Forms',
+        title: 'Module 04: Routing, Guards & Reactive Forms',
+        level: 'Applied',
         hours: '14 Hours',
         topics: [
-          'Router configuration, params & lazy-loaded routes',
-          'Authentication route guards & HTTP interceptors',
-          'Template-driven vs Reactive Forms & FormBuilder',
-          'Custom synchronous & async validators',
+          'Router config, lazy-loaded feature routes & params',
+          'Auth Route Guards & HTTP Bearer Interceptors',
+          'Reactive Forms: FormGroup, FormControl & FormBuilder',
+          'Built-in Validators.email & custom async validators',
+          'Accessible form error messaging',
         ],
       },
       {
-        title: 'Chapter 05: Testing, Optimization & Deployment',
+        title: 'Module 05: Signals, State & XSS Security',
+        level: 'Advanced',
         hours: '12 Hours',
         topics: [
-          'Unit testing components & services',
-          'Change detection optimization & signals overview',
-          'Production builds & environment configurations',
-          'Deploying Angular SPA to Vercel',
+          'Angular Signals for fine-grained reactivity',
+          'BehaviorSubject reactive state stores',
+          'Preventing memory leaks in ngOnDestroy',
+          'Built-in template escaping & XSS prevention',
+          'Production builds using ng build',
+        ],
+      },
+      {
+        title: 'Module 06: Standalone, Testing & Cloud Deployment',
+        level: 'Capstone',
+        hours: '12 Hours',
+        topics: [
+          'Clean Standalone Components architecture',
+          'Environment configs (dev vs prod API URLs)',
+          'Unit testing services & business logic',
+          'AOT compilation & bundle optimization',
+          'Deploying Angular SPA with SPA fallback to Vercel',
         ],
       },
     ],
@@ -695,59 +947,81 @@ const OFFICIAL_COURSES: CourseSeed[] = [
     slug: 'react-js',
     name: 'React JS',
     description:
-      'Modern component-driven UI engineering with React 19, TypeScript, custom hooks, state management, REST integration, and Tailwind CSS.',
+      'Modern React 19 + TypeScript engineering from Beginner JSX/props to Advanced custom hooks, Context, API integration, code splitting, accessibility, and deployment.',
     fee: 9500,
     duration: '8 Weeks',
     mode: 'Both',
     syllabus: [
       {
-        title: 'Chapter 01: JSX, Components & Props Architecture',
+        title: 'Module 01: JSX, Components & Props Architecture',
+        level: 'Beginner',
         hours: '12 Hours',
         topics: [
-          'Vite + React + TypeScript project setup',
-          'JSX syntax, expressions & virtual DOM reconciliation',
-          'Designing reusable UI components & typed props',
-          'Conditional rendering & keyed list rendering',
+          'Vite + React + TypeScript instant workspace setup',
+          'JSX syntax, Fragments <>...</> & capitalized components',
+          'Reusable UI components & read-only typed props',
+          'Conditional rendering & keyed list mapping',
+          'Component composition patterns',
         ],
       },
       {
-        title: 'Chapter 02: State, Events & Core Hooks',
+        title: 'Module 02: State, Events & Core Hooks',
+        level: 'Foundation',
         hours: '14 Hours',
         topics: [
-          'useState, immutable updates & controlled forms',
-          'useEffect lifecycle, cleanup & avoiding race conditions',
-          'useRef for DOM access & mutable values',
-          'Memoization with useMemo & useCallback',
+          'useState reactive renders & immutable updates',
+          'Controlled forms & validation state handling',
+          'useEffect lifecycle & returning cleanup functions',
+          'useRef DOM access & mutable non-render values',
+          'useMemo expensive computation caching',
         ],
       },
       {
-        title: 'Chapter 03: Custom Hooks, Context & Client Routing',
+        title: 'Module 03: Custom Hooks, Context & Routing',
+        level: 'Intermediate',
         hours: '14 Hours',
         topics: [
-          'Extracting reusable logic into custom hooks',
-          'Global state with Context API & useReducer',
-          'Multi-page SPA navigation & URL parameters',
-          'Role-based protected routes',
+          'Extracting reusable custom hooks (use* rules)',
+          'useReducer for complex interdependent transitions',
+          'Context API providers for auth & theme state',
+          'Client-side SPA navigation & URL parameters',
+          'Role-based protected routes (plus backend auth)',
         ],
       },
       {
-        title: 'Chapter 04: REST APIs, Error Handling & Tailwind UI',
+        title: 'Module 04: REST APIs, Security & Responsive UI',
+        level: 'Applied',
         hours: '14 Hours',
         topics: [
-          'Fetching, posting & updating backend resources',
-          'Skeleton loaders, empty states & error banners',
-          'Token-based auth headers & session handling',
-          'Responsive Tailwind CSS dashboard layouts',
+          'Fetching APIs with Authorization Bearer headers',
+          'Loading skeletons, empty states & error banners',
+          'Cleanup cancellation (active flag / AbortController)',
+          'Preventing XSS (avoiding unsafe raw HTML injection)',
+          'Responsive Tailwind tables (overflow-x-auto)',
         ],
       },
       {
-        title: 'Chapter 05: Production Build & Portfolio App',
+        title: 'Module 05: Performance, Accessibility & Type Safety',
+        level: 'Advanced',
         hours: '12 Hours',
         topics: [
-          'Code splitting & bundle size checks',
-          'Accessibility (ARIA, keyboard navigation, contrast)',
-          'Building a complete multi-view React capstone',
-          'Deploying to Vercel',
+          'Code splitting via React.lazy() & Suspense',
+          'useCallback memoization for heavy child trees',
+          'ARIA labels for icon-only controls & keyboard focus',
+          'Explicit type="button" safety inside forms',
+          'Strict TypeScript prop & event contracts',
+        ],
+      },
+      {
+        title: 'Module 06: Error Boundaries, Build QA & Deployment',
+        level: 'Capstone',
+        hours: '12 Hours',
+        topics: [
+          'Error Boundaries for graceful crash recovery',
+          'Safe VITE_ env vars (never exposing private secrets)',
+          'Bundle size inspection & asset optimization',
+          'Pre-deploy QA: tsc --noEmit & vite build',
+          'Full multi-view React capstone deployed live',
         ],
       },
     ],
@@ -756,59 +1030,81 @@ const OFFICIAL_COURSES: CourseSeed[] = [
     slug: 'canva',
     name: 'Canva',
     description:
-      'Fast, high-impact graphic design for social media, business branding, print flyers, presentations, and short promotional reels in Canva.',
+      'Complete graphic design & social content creation in Canva from Beginner grids and branding to Advanced print bleed/CMYK, animated Reels, templates, and freelancing.',
     fee: 4000,
     duration: '4 Weeks',
     mode: 'Both',
     syllabus: [
       {
-        title: 'Chapter 01: Canva Workspace, Grids & Typography',
+        title: 'Module 01: Canva Workspace, Grids & Typography',
+        level: 'Beginner',
         hours: '8 Hours',
         topics: [
-          'Navigating templates, frames, grids & guides',
-          'Font pairing, hierarchy & readable contrast',
-          'Color palettes & visual balance principles',
-          'Custom canvas dimensions for digital & print',
+          'Grids, alignment guides & balanced composition',
+          'Font pairing (bold heading + clean body)',
+          'Dark overlays for crisp text readability on photos',
+          'Square (1:1) & portrait social post dimensions',
+          'Using Frames & photo masking effectively',
         ],
       },
       {
-        title: 'Chapter 02: Brand Kits, Logos & Business Identity',
+        title: 'Module 02: Brand Kits, Logos & Business Identity',
+        level: 'Foundation',
         hours: '8 Hours',
         topics: [
-          'Creating logos, letterheads & visiting cards',
-          'Setting up reusable Brand Kits & color swatches',
-          'Consistent brand templates for teams',
-          'Exporting transparent PNGs & print PDFs',
+          'Building reusable Brand Kits (logos, fonts, hex codes)',
+          'Designing logos, letterheads & visiting cards',
+          'Transparent PNG/SVG exports for clean branding',
+          'Print-ready PDF Print exports with bleed',
+          'Maintaining unified visual identity across channels',
         ],
       },
       {
-        title: 'Chapter 03: Social Media Creatives & Ads',
+        title: 'Module 03: Social Media Creatives, Ads & Thumbnails',
+        level: 'Intermediate',
         hours: '10 Hours',
         topics: [
-          'Instagram posts, carousels & story dimensions',
-          'YouTube thumbnails with high click appeal',
-          'WhatsApp promotional flyers & festive banners',
-          'Product mockups & background removal tools',
+          'High-CTR YouTube thumbnails (16:9 · 1280×720)',
+          'Promotional flyers with strong headlines & CTAs',
+          'Background Remover cutouts for products/portraits',
+          'Vertical Reels & WhatsApp Status (9:16) design',
+          'Respecting platform UI safe zones',
         ],
       },
       {
-        title: 'Chapter 04: Print Collateral & Pitch Presentations',
+        title: 'Module 04: Print Collateral, Decks & Infographics',
+        level: 'Applied',
         hours: '8 Hours',
         topics: [
-          'Tri-fold brochures, posters & event standees',
-          'Bleed, margins & CMYK print-ready PDF exports',
-          'Designing executive slide decks & infographics',
-          'Charts & data callouts inside Canva',
+          'Tri-fold brochures, margins & fold-safe spacing',
+          'Print Bleed & CMYK vs digital RGB color profiles',
+          'Executive presentation decks (one takeaway per slide)',
+          'Visual infographics, timelines & clean charts',
+          'Event posters & standees',
         ],
       },
       {
-        title: 'Chapter 05: Short Reels, Motion & Client Delivery',
+        title: 'Module 05: Reels, Motion & Shareable Templates',
+        level: 'Advanced',
         hours: '8 Hours',
         topics: [
-          'Timeline editing, text animations & transitions',
-          'Syncing background audio & captions for reels',
-          'Creating shareable template links for clients',
-          'Building a freelance Canva design portfolio',
+          '3-second opening hooks & engaging Reel pacing',
+          'Adding clear on-screen captions for muted viewing',
+          'Syncing animations & transitions to audio beats',
+          'Creating protected Client Template Links',
+          'Exporting crisp MP4 social videos',
+        ],
+      },
+      {
+        title: 'Module 06: Freelancing, Licensing & Portfolio Capstone',
+        level: 'Capstone',
+        hours: '8 Hours',
+        topics: [
+          'Pre-delivery proofreading & export format QA',
+          'Organizing client folders & reusable brand systems',
+          'Presenting logos on realistic product/signboard mockups',
+          'Image licensing & avoiding watermarked copyright issues',
+          'Building a client-winning Canva portfolio',
         ],
       },
     ],
@@ -1013,6 +1309,20 @@ function initializeSchema(db: DatabaseSync): void {
       used_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS module_test_attempts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+      module_index INTEGER NOT NULL,
+      score INTEGER NOT NULL,
+      total_questions INTEGER NOT NULL,
+      percentage INTEGER NOT NULL,
+      passed INTEGER NOT NULL DEFAULT 0,
+      answers_json TEXT NOT NULL,
+      submitted_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, course_id, module_index)
+    );
   `);
 
   const arcCols = db
@@ -1062,19 +1372,23 @@ function seedDatabase(db: DatabaseSync): void {
       );
     });
   } else {
-    // Ensure existing official courses have the enriched 5-chapter + topics syllabus
+    // Ensure existing official courses have the 6-module Beginner-to-Capstone syllabus with levels
     const selectBySlug = db.prepare('SELECT id, syllabus_json FROM courses WHERE slug = ?');
-    const updateSyllabus = db.prepare('UPDATE courses SET syllabus_json = ? WHERE id = ?');
+    const updateSyllabus = db.prepare('UPDATE courses SET syllabus_json = ?, description = ? WHERE id = ?');
     for (const c of OFFICIAL_COURSES) {
       const existing = selectBySlug.get(c.slug) as { id: number; syllabus_json: string } | undefined;
       if (existing) {
         try {
           const parsed = JSON.parse(existing.syllabus_json);
-          if (!Array.isArray(parsed) || parsed.length < 5) {
-            updateSyllabus.run(JSON.stringify(c.syllabus), existing.id);
+          const hasAllLevels =
+            Array.isArray(parsed) &&
+            parsed.length >= 6 &&
+            parsed.every((m) => m && typeof m.level === 'string' && m.level.trim().length > 0);
+          if (!hasAllLevels) {
+            updateSyllabus.run(JSON.stringify(c.syllabus), c.description, existing.id);
           }
         } catch {
-          updateSyllabus.run(JSON.stringify(c.syllabus), existing.id);
+          updateSyllabus.run(JSON.stringify(c.syllabus), c.description, existing.id);
         }
       }
     }
@@ -1174,6 +1488,54 @@ function seedDatabase(db: DatabaseSync): void {
     if (officeCourse) {
       const enr = insertEnrollment.run(priyaId, officeCourse.id, officeCourse.fee, 0, officeCourse.fee, 20, JSON.stringify([0]), '-2 days');
       insertCoursePayment.run(priyaId, Number(enr.lastInsertRowid), officeCourse.fee, 0, 'pay_demo_ms_202', '-2 days');
+    }
+  }
+
+  // Seed realistic single-attempt module quiz scores for demo student Arjun Kumar if empty
+  const attemptCountRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM module_test_attempts')
+    .get() as { cnt: number };
+  if (attemptCountRow.cnt === 0) {
+    const arjunUser = db
+      .prepare("SELECT id FROM users WHERE email = 'arjun.kumar@ssrtech.edu' AND role = 'student'")
+      .get() as { id: number } | undefined;
+    const fullStackRow = db
+      .prepare("SELECT id FROM courses WHERE slug = 'full-stack-development'")
+      .get() as { id: number } | undefined;
+    const reactRow = db
+      .prepare("SELECT id FROM courses WHERE slug = 'react-js'")
+      .get() as { id: number } | undefined;
+
+    if (arjunUser) {
+      const insertAttempt = db.prepare(
+        `INSERT OR IGNORE INTO module_test_attempts
+           (user_id, course_id, module_index, score, total_questions, percentage, passed, answers_json, submitted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', ?))`
+      );
+      const buildAnswers = (slug: string, modIdx: number, correctCount: number) => {
+        const quiz = getModuleQuiz(slug, modIdx);
+        return quiz.map((q, idx) =>
+          idx < correctCount ? q.correctIndex : ((q.correctIndex + 1) % 4)
+        );
+      };
+      if (fullStackRow) {
+        const a0 = buildAnswers('full-stack-development', 0, 5);
+        const a1 = buildAnswers('full-stack-development', 1, 4);
+        insertAttempt.run(arjunUser.id, fullStackRow.id, 0, 5, a0.length, 100, 1, JSON.stringify(a0), '-8 days');
+        insertAttempt.run(arjunUser.id, fullStackRow.id, 1, 4, a1.length, 80, 1, JSON.stringify(a1), '-6 days');
+        db.prepare(
+          `UPDATE enrollments SET completed_modules_json = '[0,1]', progress_pct = 33
+           WHERE user_id = ? AND course_id = ?`
+        ).run(arjunUser.id, fullStackRow.id);
+      }
+      if (reactRow) {
+        const a0 = buildAnswers('react-js', 0, 4);
+        insertAttempt.run(arjunUser.id, reactRow.id, 0, 4, a0.length, 80, 1, JSON.stringify(a0), '-4 days');
+        db.prepare(
+          `UPDATE enrollments SET completed_modules_json = '[0]', progress_pct = 17
+           WHERE user_id = ? AND course_id = ?`
+        ).run(arjunUser.id, reactRow.id);
+      }
     }
   }
 }
