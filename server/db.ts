@@ -817,15 +817,38 @@ const OFFICIAL_COURSES: CourseSeed[] = [
 
 let dbInstance: DatabaseSync | null = null;
 
+function isServerlessRuntime(): boolean {
+  return Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+}
+
 function resolveDbPath(): string {
   const customPath = process.env.DB_PATH?.trim();
   if (customPath) {
     return path.resolve(customPath);
   }
-  if (process.env.VERCEL === '1') {
+  if (isServerlessRuntime()) {
     return '/tmp/ssr-tech.db';
   }
   return path.resolve(process.cwd(), 'data/ssr-tech.db');
+}
+
+function openSqliteFile(dbPath: string, serverless: boolean): DatabaseSync {
+  const dir = path.dirname(dbPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const db = new DatabaseSync(dbPath);
+  if (!serverless) {
+    try {
+      db.exec('PRAGMA journal_mode = WAL;');
+    } catch {
+      // Ignore if filesystem does not support WAL
+    }
+  }
+  db.exec('PRAGMA foreign_keys = ON;');
+  initializeSchema(db);
+  seedDatabase(db);
+  return db;
 }
 
 export function getDb(): DatabaseSync {
@@ -833,21 +856,23 @@ export function getDb(): DatabaseSync {
     return dbInstance;
   }
 
-  const dbPath = resolveDbPath();
-  const dir = path.dirname(dbPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+  const serverless = isServerlessRuntime();
+  const primaryPath = resolveDbPath();
+
+  try {
+    dbInstance = openSqliteFile(primaryPath, serverless);
+    return dbInstance;
+  } catch (err) {
+    if (serverless && primaryPath !== '/tmp/ssr-tech.db') {
+      console.warn(
+        `DB_PATH "${primaryPath}" is not writable in serverless runtime; falling back to /tmp/ssr-tech.db:`,
+        err instanceof Error ? err.message : String(err)
+      );
+      dbInstance = openSqliteFile('/tmp/ssr-tech.db', true);
+      return dbInstance;
+    }
+    throw err;
   }
-
-  const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA foreign_keys = ON;');
-
-  initializeSchema(db);
-  seedDatabase(db);
-
-  dbInstance = db;
-  return db;
 }
 
 function initializeSchema(db: DatabaseSync): void {

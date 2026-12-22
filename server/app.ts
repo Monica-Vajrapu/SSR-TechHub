@@ -541,11 +541,31 @@ export function createApp(): express.Express {
     })
   );
 
-  // Ensure DB is initialized on boot
-  getDb();
+  // Ensure DB is initialized on boot without crashing module load in serverless runtimes
+  try {
+    getDb();
+  } catch (err) {
+    console.error('Database initialization warning:', err instanceof Error ? err.message : String(err));
+  }
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'SSR Technologies API' });
+    try {
+      const db = getDb();
+      const row = db.prepare('SELECT COUNT(*) AS cnt FROM courses').get() as { cnt: number };
+      res.json({
+        ok: true,
+        service: 'SSR Technologies API',
+        dbReady: true,
+        courseCount: row.cnt,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        service: 'SSR Technologies API',
+        dbReady: false,
+        error: err instanceof Error ? err.message : 'Database initialization failed',
+      });
+    }
   });
 
   // ==========================================
@@ -3254,6 +3274,14 @@ export function createApp(): express.Express {
     } catch {
       res.status(500).json({ error: MSG.SERVER_ERROR });
     }
+  });
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('Unhandled API error:', err instanceof Error ? err.message : String(err));
+    if (res.headersSent) {
+      return;
+    }
+    res.status(500).json({ error: MSG.SERVER_ERROR });
   });
 
   return app;
