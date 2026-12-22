@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { PasswordInput } from '../components/PasswordInput';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import {
@@ -1528,8 +1529,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   {studentModal === 'add' ? 'Initial Password (min 6 chars)' : 'Reset Password (optional)'}
                 </label>
-                <input
-                  type="password"
+                <PasswordInput
                   value={sfPassword}
                   onChange={(e) => setSfPassword(e.target.value)}
                   required={studentModal === 'add'}

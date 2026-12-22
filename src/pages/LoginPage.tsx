@@ -15,6 +15,7 @@ import {
 import { useEffect, useState } from 'react';
 import { BrandLogo } from '../components/BrandLogo';
 import { MockRazorpayModal } from '../components/MockRazorpayModal';
+import { PasswordInput } from '../components/PasswordInput';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { isValidEmail, isValidPhone, normalizePhone, UI_ERRORS } from '../lib/i18n';
@@ -603,9 +604,8 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
               >
                 Password / పాస్‌వర్డ్
               </label>
-              <input
+              <PasswordInput
                 id="stu-password"
-                type="password"
                 value={studentPassword}
                 onChange={(e) => setStudentPassword(e.target.value)}
                 placeholder="Enter your password"
@@ -806,9 +806,8 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                       >
                         New Password (min 6 chars) / కొత్త పాస్‌వర్డ్
                       </label>
-                      <input
+                      <PasswordInput
                         id="rec-new-pass"
-                        type="password"
                         value={forgotNewPassword}
                         onChange={(e) => setForgotNewPassword(e.target.value)}
                         autoComplete="new-password"
@@ -824,9 +823,8 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                       >
                         Confirm New Password / పాస్‌వర్డ్ నిర్ధారించండి
                       </label>
-                      <input
+                      <PasswordInput
                         id="rec-confirm-pass"
-                        type="password"
                         value={forgotConfirmPassword}
                         onChange={(e) => setForgotConfirmPassword(e.target.value)}
                         autoComplete="new-password"
@@ -936,9 +934,8 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                       >
                         New Password (min 6 chars) / కొత్త పాస్‌వర్డ్
                       </label>
-                      <input
+                      <PasswordInput
                         id="forgot-new-pass"
-                        type="password"
                         value={forgotNewPassword}
                         onChange={(e) => setForgotNewPassword(e.target.value)}
                         autoComplete="new-password"
@@ -954,9 +951,8 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                       >
                         Confirm New Password / పాస్‌వర్డ్ నిర్ధారించండి
                       </label>
-                      <input
+                      <PasswordInput
                         id="forgot-confirm-pass"
-                        type="password"
                         value={forgotConfirmPassword}
                         onChange={(e) => setForgotConfirmPassword(e.target.value)}
                         autoComplete="new-password"
@@ -1099,9 +1095,8 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                       ? 'Create Admin Password / అడ్మిన్ పాస్‌వర్డ్ సెట్ చేయండి'
                       : 'Password / పాస్‌వర్డ్'}
                   </label>
-                  <input
+                  <PasswordInput
                     id="adm-password"
-                    type="password"
                     value={adminPassword}
                     onChange={(e) => setAdminPassword(e.target.value)}
                     placeholder={
@@ -1122,9 +1117,8 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                     >
                       Confirm Password / పాస్‌వర్డ్ నిర్ధారించండి
                     </label>
-                    <input
+                    <PasswordInput
                       id="adm-confirm"
-                      type="password"
                       value={adminConfirmPassword}
                       onChange={(e) => setAdminConfirmPassword(e.target.value)}
                       placeholder="Re-enter administrator password"

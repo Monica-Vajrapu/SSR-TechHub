@@ -1,6 +1,7 @@
 import { Info, UserPlus } from 'lucide-react';
 import { useState } from 'react';
 import { BrandLogo } from '../components/BrandLogo';
+import { PasswordInput } from '../components/PasswordInput';
 import { apiRequest } from '../lib/api';
 import { isValidEmail, isValidPhone, normalizePhone, UI_ERRORS } from '../lib/i18n';
 
@@ -145,9 +146,8 @@ export function RegisterPage({ onNavigate }: RegisterPageProps) {
             >
               Password (min. 6 characters) / పాస్‌వర్డ్
             </label>
-            <input
+            <PasswordInput
               id="reg-password"
-              type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Create a secure password"
