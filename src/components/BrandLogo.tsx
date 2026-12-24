@@ -30,7 +30,7 @@ export function BrandLogo({ size = 'md', onDark = false }: BrandLogoProps) {
         />
       )}
       <span className={`font-display ${textClass} font-extrabold tracking-tight text-slate-900`}>
-        SSR <span className="text-cyan-700">TechHub</span>
+        SSR <span className="text-[#008FA3]">TechHub</span>
       </span>
     </span>
   );

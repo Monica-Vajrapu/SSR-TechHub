@@ -7,6 +7,7 @@ import {
   CreditCard,
   KeyRound,
   Lock,
+  Mail,
   MessageSquare,
   Phone,
   ShieldCheck,
@@ -50,6 +51,21 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
   const [studentPassword, setStudentPassword] = useState('');
   const [studentLoading, setStudentLoading] = useState(false);
   const [studentError, setStudentError] = useState<string | null>(null);
+  const [studentNotice, setStudentNotice] = useState<string | null>(null);
+
+  // Student Forgot Password Recovery state (direct to student's registered email)
+  const [stuForgotMode, setStuForgotMode] = useState<'none' | 'choose' | 'email_verify' | 'otp_verify'>('none');
+  const [stuEmailConfigured, setStuEmailConfigured] = useState<boolean | null>(null);
+  const [stuSmsConfigured, setStuSmsConfigured] = useState(false);
+  const [stuForgotIdentifier, setStuForgotIdentifier] = useState('');
+  const [stuForgotMaskedEmail, setStuForgotMaskedEmail] = useState<string | null>(null);
+  const [stuForgotMaskedPhone, setStuForgotMaskedPhone] = useState<string | null>(null);
+  const [stuForgotOtp, setStuForgotOtp] = useState('');
+  const [stuForgotNewPass, setStuForgotNewPass] = useState('');
+  const [stuForgotConfirmPass, setStuForgotConfirmPass] = useState('');
+  const [stuForgotLoading, setStuForgotLoading] = useState(false);
+  const [stuForgotError, setStuForgotError] = useState<string | null>(null);
+  const [stuForgotSuccess, setStuForgotSuccess] = useState<string | null>(null);
 
   // Admin status & login/setup state (never prefilled password!)
   const [adminStatusLoading, setAdminStatusLoading] = useState(false);
@@ -121,6 +137,159 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
       active = false;
     };
   }, [roleTab]);
+
+  useEffect(() => {
+    if (stuForgotMode === 'none') return;
+    let active = true;
+    apiRequest<{ emailConfigured: boolean; smsConfigured: boolean }>(
+      '/api/auth/student-recovery-status'
+    )
+      .then((res) => {
+        if (active) {
+          setStuEmailConfigured(Boolean(res.emailConfigured));
+          setStuSmsConfigured(Boolean(res.smsConfigured));
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setStuEmailConfigured(false);
+          setStuSmsConfigured(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [stuForgotMode]);
+
+  const validateIdentifier = (raw: string): string | null => {
+    const val = raw.trim();
+    if (!val) return UI_ERRORS.FIELD_REQUIRED + ' ' + UI_ERRORS.IDENTIFIER_REQUIRED;
+    if (val.includes('@')) {
+      return isValidEmail(val) ? null : UI_ERRORS.EMAIL_INVALID;
+    }
+    return isValidPhone(val) ? null : UI_ERRORS.PHONE_INVALID;
+  };
+
+  const handleStudentSendEmailCode = async () => {
+    setStuForgotError(null);
+    setStuForgotSuccess(null);
+    const emailVal = stuForgotIdentifier.trim();
+    if (!emailVal) {
+      setStuForgotError(
+        'Please enter your registered student email address. / దయచేసి మీ నమోదు చేసుకున్న ఇమెయిల్‌ను నమోదు చేయండి.'
+      );
+      return;
+    }
+    if (!isValidEmail(emailVal)) {
+      setStuForgotError(UI_ERRORS.EMAIL_INVALID);
+      return;
+    }
+    setStuForgotLoading(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; maskedEmail: string; message: string }>(
+        '/api/auth/student-forgot-email-request',
+        {
+          method: 'POST',
+          body: JSON.stringify({ email: emailVal }),
+        }
+      );
+      setStuForgotMaskedEmail(res.maskedEmail);
+      setStuForgotOtp('');
+      setStuForgotMode('email_verify');
+      setStuForgotSuccess(res.message);
+    } catch (err) {
+      setStuForgotError(err instanceof Error ? err.message : 'Unable to send reset email.');
+    } finally {
+      setStuForgotLoading(false);
+    }
+  };
+
+  const handleStudentSendOtp = async () => {
+    setStuForgotError(null);
+    setStuForgotSuccess(null);
+    const idErr = validateIdentifier(stuForgotIdentifier);
+    if (idErr) {
+      setStuForgotError(idErr);
+      return;
+    }
+    setStuForgotLoading(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; maskedPhone: string; message: string }>(
+        '/api/auth/student-forgot-request',
+        {
+          method: 'POST',
+          body: JSON.stringify({ identifier: stuForgotIdentifier.trim() }),
+        }
+      );
+      setStuForgotMaskedPhone(res.maskedPhone);
+      setStuForgotOtp('');
+      setStuForgotMode('otp_verify');
+      setStuForgotSuccess(res.message);
+    } catch (err) {
+      setStuForgotError(err instanceof Error ? err.message : 'Unable to send OTP.');
+    } finally {
+      setStuForgotLoading(false);
+    }
+  };
+
+  const handleStudentVerifyReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStuForgotError(null);
+    setStuForgotSuccess(null);
+    if (!/^\d{6}$/.test(stuForgotOtp.trim())) {
+      setStuForgotError(
+        'Enter the valid 6-digit verification code. / 6 అంకెల కోడ్ నమోదు చేయండి.'
+      );
+      return;
+    }
+    if (stuForgotNewPass.length < 8) {
+      setStuForgotError(UI_ERRORS.PASSWORD_WEAK);
+      return;
+    }
+    if (stuForgotNewPass !== stuForgotConfirmPass) {
+      setStuForgotError(UI_ERRORS.PASSWORDS_MISMATCH);
+      return;
+    }
+    const isEmailFlow = stuForgotMode === 'email_verify';
+    setStuForgotLoading(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; message: string }>(
+        isEmailFlow
+          ? '/api/auth/student-forgot-email-verify'
+          : '/api/auth/student-forgot-verify',
+        {
+          method: 'POST',
+          body: JSON.stringify(
+            isEmailFlow
+              ? {
+                  email: stuForgotIdentifier.trim(),
+                  otp: stuForgotOtp.trim(),
+                  newPassword: stuForgotNewPass,
+                }
+              : {
+                  identifier: stuForgotIdentifier.trim(),
+                  otp: stuForgotOtp.trim(),
+                  newPassword: stuForgotNewPass,
+                }
+          ),
+        }
+      );
+      setStudentIdentifier(stuForgotIdentifier.trim());
+      setStudentPassword('');
+      setStudentNotice(res.message);
+      setStuForgotMode('none');
+      setStuForgotOtp('');
+      setStuForgotNewPass('');
+      setStuForgotConfirmPass('');
+      setStuForgotSuccess(null);
+      setStuForgotMaskedEmail(null);
+      setStuForgotMaskedPhone(null);
+    } catch (err) {
+      setStuForgotError(err instanceof Error ? err.message : 'Verification failed.');
+    } finally {
+      setStuForgotLoading(false);
+    }
+  };
 
   const handleStudentLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -597,9 +766,19 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
           </button>
         </div>
 
-        {/* Student Login Form */}
-        {roleTab === 'student' && (
+        {/* Student Login Form & Password Recovery */}
+        {roleTab === 'student' && stuForgotMode === 'none' && (
           <form onSubmit={handleStudentLogin} className="space-y-4" noValidate>
+            {studentNotice && (
+              <div
+                role="status"
+                className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 leading-relaxed flex items-start gap-2"
+              >
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                <span>{studentNotice}</span>
+              </div>
+            )}
+
             <div>
               <label
                 htmlFor="stu-identifier"
@@ -619,12 +798,28 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
             </div>
 
             <div>
-              <label
-                htmlFor="stu-password"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
-              >
-                Password / పాస్‌వర్డ్
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="stu-password"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Password / పాస్‌వర్డ్
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStudentError(null);
+                    setStudentNotice(null);
+                    setStuForgotError(null);
+                    setStuForgotSuccess(null);
+                    setStuForgotIdentifier(studentIdentifier.trim());
+                    setStuForgotMode('choose');
+                  }}
+                  className="text-xs font-semibold text-[#008FA3] hover:underline whitespace-nowrap"
+                >
+                  Forgot password?
+                </button>
+              </div>
               <PasswordInput
                 id="stu-password"
                 value={studentPassword}
@@ -647,7 +842,7 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
             <button
               type="submit"
               disabled={studentLoading}
-              className="w-full py-2.5 px-4 rounded-lg bg-cyan-700 text-white text-sm font-semibold hover:bg-cyan-800 disabled:opacity-60 transition-colors"
+              className="w-full py-2.5 px-4 rounded-lg bg-[#008FA3] text-white text-sm font-semibold hover:bg-[#007285] disabled:opacity-60 transition-colors"
             >
               {studentLoading ? 'Signing In...' : 'Sign In as Student'}
             </button>
@@ -657,12 +852,232 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
               <button
                 type="button"
                 onClick={() => onNavigate('/register')}
-                className="font-semibold text-cyan-700 hover:underline"
+                className="font-semibold text-[#008FA3] hover:underline"
               >
                 Create Online Account
               </button>
             </div>
           </form>
+        )}
+
+        {roleTab === 'student' && stuForgotMode !== 'none' && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-3.5 text-xs text-cyan-950 space-y-1">
+              <p className="font-semibold flex items-center gap-1.5">
+                <Mail className="h-3.5 w-3.5 text-[#008FA3]" />
+                <span>Reset Password via Student Email / ఇమెయిల్ ద్వారా పాస్‌వర్డ్ రీసెట్</span>
+              </p>
+              <p className="leading-relaxed">
+                {stuForgotMode === 'email_verify'
+                  ? `Enter the 6-digit verification code sent to ${stuForgotMaskedEmail || 'your email'} and set a new password (min 8 characters).`
+                  : stuForgotMode === 'otp_verify'
+                    ? `Enter the 6-digit OTP sent to ${stuForgotMaskedPhone || 'your phone'} and set a new password (min 8 characters).`
+                    : 'We will send a 6-digit password reset code directly to your registered student email address.'}
+              </p>
+            </div>
+
+            {stuForgotMode === 'choose' ? (
+              <div className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="stu-forgot-id"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Registered Student Email / నమోదు చేసుకున్న ఇమెయిల్
+                  </label>
+                  <input
+                    id="stu-forgot-id"
+                    type="email"
+                    value={stuForgotIdentifier}
+                    onChange={(e) => setStuForgotIdentifier(e.target.value)}
+                    placeholder="student@gmail.com"
+                    autoComplete="email"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#008FA3]"
+                  />
+                </div>
+
+                {stuEmailConfigured === false && (
+                  <div
+                    role="note"
+                    className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[11px] text-amber-900 leading-relaxed"
+                  >
+                    Email delivery is not configured on the server yet. Add{' '}
+                    <span className="font-mono font-semibold">SMTP_HOST</span>,{' '}
+                    <span className="font-mono font-semibold">SMTP_USER</span>,{' '}
+                    <span className="font-mono font-semibold">SMTP_PASS</span> (or{' '}
+                    <span className="font-mono font-semibold">RESEND_API_KEY</span>) in your server
+                    environment variables to send live reset emails.
+                  </div>
+                )}
+
+                {stuForgotError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 leading-relaxed"
+                  >
+                    {stuForgotError}
+                  </div>
+                )}
+
+                {stuForgotSuccess && (
+                  <div
+                    role="status"
+                    className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 leading-relaxed flex items-start gap-2"
+                  >
+                    <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                    <span>{stuForgotSuccess}</span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={stuForgotLoading}
+                  onClick={handleStudentSendEmailCode}
+                  className="w-full py-2.5 px-4 rounded-lg bg-[#008FA3] text-white text-sm font-semibold hover:bg-[#007285] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2"
+                >
+                  <Mail className="h-4 w-4" />
+                  <span>
+                    {stuForgotLoading
+                      ? 'Sending Reset Code...'
+                      : 'Send Reset Code to My Email'}
+                  </span>
+                </button>
+
+                {stuSmsConfigured && (
+                  <button
+                    type="button"
+                    disabled={stuForgotLoading}
+                    onClick={handleStudentSendOtp}
+                    className="w-full py-2.5 px-4 rounded-lg border border-slate-300 bg-white text-slate-800 text-sm font-semibold hover:border-[#008FA3] hover:text-[#008FA3] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2"
+                  >
+                    <Phone className="h-4 w-4" />
+                    <span>
+                      {stuForgotLoading ? 'Sending OTP...' : 'Or Send 6-Digit SMS OTP'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <form onSubmit={handleStudentVerifyReset} className="space-y-3" noValidate>
+                {stuForgotSuccess && (
+                  <div
+                    role="status"
+                    className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 leading-relaxed flex items-start gap-2"
+                  >
+                    <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                    <span>{stuForgotSuccess}</span>
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="stu-forgot-otp"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    {stuForgotMode === 'email_verify'
+                      ? '6-Digit Email Verification Code'
+                      : '6-Digit SMS Verification Code (OTP)'}
+                  </label>
+                  <input
+                    id="stu-forgot-otp"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={stuForgotOtp}
+                    onChange={(e) => setStuForgotOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="Enter 6-digit code"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm font-mono-tabular tracking-widest text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#008FA3]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="stu-forgot-newpass"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    New Password (min 8 chars)
+                  </label>
+                  <PasswordInput
+                    id="stu-forgot-newpass"
+                    value={stuForgotNewPass}
+                    onChange={(e) => setStuForgotNewPass(e.target.value)}
+                    placeholder="Enter new password"
+                    autoComplete="new-password"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#008FA3]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="stu-forgot-confirmpass"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Confirm New Password
+                  </label>
+                  <PasswordInput
+                    id="stu-forgot-confirmpass"
+                    value={stuForgotConfirmPass}
+                    onChange={(e) => setStuForgotConfirmPass(e.target.value)}
+                    placeholder="Re-enter new password"
+                    autoComplete="new-password"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#008FA3]"
+                  />
+                </div>
+
+                {stuForgotError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 leading-relaxed"
+                  >
+                    {stuForgotError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={stuForgotLoading}
+                  className="w-full py-2.5 px-4 rounded-lg bg-[#008FA3] text-white text-sm font-semibold hover:bg-[#007285] disabled:opacity-60 transition-colors"
+                >
+                  {stuForgotLoading ? 'Updating Password...' : 'Verify Code & Reset Password'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={stuForgotLoading}
+                  onClick={() => {
+                    setStuForgotError(null);
+                    setStuForgotSuccess(null);
+                    setStuForgotMode('choose');
+                  }}
+                  className="w-full text-xs font-semibold text-[#008FA3] hover:underline py-1"
+                >
+                  Resend code / Change email
+                </button>
+              </form>
+            )}
+
+            <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setStuForgotMode('none');
+                  setStuForgotError(null);
+                  setStuForgotSuccess(null);
+                }}
+                className="inline-flex items-center gap-1.5 py-1.5 font-semibold text-slate-600 hover:text-slate-900"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Back to Sign In</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/register')}
+                className="font-semibold text-[#008FA3] hover:underline py-1.5"
+              >
+                Create Online Account →
+              </button>
+            </div>
+          </div>
         )}
 
         {/* Admin Login / One-Time Setup / Mobile Verification Recovery */}

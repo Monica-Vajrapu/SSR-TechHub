@@ -96,9 +96,9 @@ function AppRoutes() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 overflow-x-clip">
       <Navbar currentPath={pathname} onNavigate={navigate} />
-      <main className="flex-1">{page}</main>
+      <main className="flex-1 min-w-0">{page}</main>
     </div>
   );
 }

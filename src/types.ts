@@ -197,6 +197,7 @@ export interface AdminStudentRecord {
   phone: string | null;
   studentType: 'online' | 'in_person';
   createdAt: string;
+  resetRequestedAt?: string | null;
   enrollments: Array<{
     courseId: number;
     courseName: string;

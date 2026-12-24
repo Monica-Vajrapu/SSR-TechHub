@@ -171,6 +171,26 @@ export const MSG = {
     'Requested module was not found.',
     'కోరిన మాడ్యూల్ కనుగొనబడలేదు.'
   ),
+  EMAIL_GATEWAY_NOT_CONFIGURED: bi(
+    'Email service is not configured on the server yet. Add SMTP_HOST, SMTP_USER, SMTP_PASS (or RESEND_API_KEY) in server environment variables.',
+    'ఇమెయిల్ సర్వీస్ ఇంకా సర్వర్‌లో సెటప్ చేయబడలేదు. దయచేసి సర్వర్ environment variables లో SMTP వివరాలు లేదా RESEND_API_KEY జతచేయండి.'
+  ),
+  STUDENT_EMAIL_REQUIRED: bi(
+    'Please enter your registered student email address.',
+    'దయచేసి మీ నమోదు చేసుకున్న విద్యార్థి ఇమెయిల్ చిరునామాను నమోదు చేయండి.'
+  ),
+  STUDENT_EMAIL_NOT_FOUND: bi(
+    'No student account was found with this registered email address.',
+    'ఈ ఇమెయిల్ చిరునామాతో ఏ విద్యార్థి ఖాతా కనుగొనబడలేదు.'
+  ),
+  EMAIL_SEND_FAILED: bi(
+    'Unable to send the reset email right now. Please check email server settings and try again.',
+    'ప్రస్తుతం రీసెట్ ఇమెయిల్ పంపలేకపోయాము. దయచేసి ఇమెయిల్ సర్వర్ సెట్టింగ్స్ సరిచూసి మళ్ళీ ప్రయత్నించండి.'
+  ),
+  STUDENT_PASSWORD_RESET_DONE: bi(
+    'Your password has been updated successfully. You can now sign in with your new password.',
+    'మీ పాస్‌వర్డ్ విజయవంతంగా మార్చబడింది. ఇప్పుడు కొత్త పాస్‌వర్డ్‌తో లాగిన్ చేయండి.'
+  ),
   SERVER_ERROR: bi(
     'An unexpected server error occurred. Please try again.',
     'సర్వర్‌లో సమస్య ఎదురైంది. దయచేసి మళ్ళీ ప్రయత్నించండి.'

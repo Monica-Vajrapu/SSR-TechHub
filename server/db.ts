@@ -1310,6 +1310,19 @@ function initializeSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS student_password_resets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      phone TEXT NOT NULL DEFAULT '',
+      email TEXT,
+      channel TEXT NOT NULL DEFAULT 'email',
+      otp_hash TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS module_test_attempts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -1336,6 +1349,25 @@ function initializeSchema(db: DatabaseSync): void {
     db.exec(
       'ALTER TABLE admin_recovery_config ADD COLUMN failed_reset_attempts INTEGER NOT NULL DEFAULT 0'
     );
+  }
+
+  const userCols = db
+    .prepare('PRAGMA table_info(users)')
+    .all() as Array<{ name: string }>;
+  const userColNames = new Set(userCols.map((c) => c.name));
+  if (!userColNames.has('reset_requested_at')) {
+    db.exec('ALTER TABLE users ADD COLUMN reset_requested_at TEXT');
+  }
+
+  const sprCols = db
+    .prepare('PRAGMA table_info(student_password_resets)')
+    .all() as Array<{ name: string }>;
+  const sprNames = new Set(sprCols.map((c) => c.name));
+  if (!sprNames.has('email')) {
+    db.exec('ALTER TABLE student_password_resets ADD COLUMN email TEXT');
+  }
+  if (!sprNames.has('channel')) {
+    db.exec("ALTER TABLE student_password_resets ADD COLUMN channel TEXT NOT NULL DEFAULT 'sms'");
   }
 }
 

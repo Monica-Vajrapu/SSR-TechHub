@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import nodemailer from 'nodemailer';
 import QRCode from 'qrcode';
 import {
   generateSessionId,
@@ -62,7 +63,11 @@ function getSmsGatewayConfig():
   return null;
 }
 
-async function sendAdminOtpSms(phone10: string, otp: string): Promise<boolean> {
+async function sendOtpSms(
+  phone10: string,
+  otp: string,
+  roleLabel: 'Admin' | 'Student'
+): Promise<boolean> {
   const sms = getSmsGatewayConfig();
   if (!sms) return false;
 
@@ -86,7 +91,7 @@ async function sendAdminOtpSms(phone10: string, otp: string): Promise<boolean> {
   const body = new URLSearchParams({
     To: `+91${phone10}`,
     From: sms.fromNumber,
-    Body: `SSR Technologies Admin password reset OTP: ${otp}. Valid for 10 minutes. Do not share.`,
+    Body: `SSR TechHub ${roleLabel} password reset OTP: ${otp}. Valid for 10 minutes. Do not share.`,
   });
   const resp = await fetch(
     `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sms.accountSid)}/Messages.json`,
@@ -102,9 +107,219 @@ async function sendAdminOtpSms(phone10: string, otp: string): Promise<boolean> {
   return resp.ok;
 }
 
+async function sendAdminOtpSms(phone10: string, otp: string): Promise<boolean> {
+  return sendOtpSms(phone10, otp, 'Admin');
+}
+
 function maskPhone(phone: string | null | undefined): string | null {
   if (!phone || phone.length < 4) return null;
   return `******${phone.slice(-4)}`;
+}
+
+function maskEmail(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const trimmed = email.trim();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0) return null;
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx + 1);
+  if (local.length <= 2) {
+    return `${local[0]}***@${domain}`;
+  }
+  return `${local.slice(0, 2)}${'*'.repeat(Math.min(5, local.length - 2))}@${domain}`;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getEmailGatewayConfig():
+  | { provider: 'resend'; apiKey: string; from: string }
+  | {
+      provider: 'smtp';
+      host: string;
+      port: number;
+      user: string;
+      pass: string;
+      from: string;
+    }
+  | null {
+  const stripQuotes = (v: string) => v.trim().replace(/^['"]|['"]$/g, '').trim();
+  const resendApiKey = stripQuotes(process.env.RESEND_API_KEY || '');
+  const emailFrom = stripQuotes(process.env.EMAIL_FROM || '');
+  const user = stripQuotes(process.env.SMTP_USER || '');
+  const rawHost = stripQuotes(process.env.SMTP_HOST || '');
+  const host = rawHost || (/@gmail\.com$/i.test(user) ? 'smtp.gmail.com' : '');
+  const rawPass = stripQuotes(process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS || '');
+  const pass = /gmail\.com/i.test(host) ? rawPass.replace(/\s+/g, '') : rawPass;
+  const portRaw = Number(stripQuotes(process.env.SMTP_PORT || '465') || '465');
+  const port = Number.isFinite(portRaw) && portRaw > 0 && portRaw <= 65535 ? portRaw : 465;
+  const smtpFrom = stripQuotes(process.env.SMTP_FROM || '') || user;
+  const hasSmtp = Boolean(host && user && pass);
+
+  if (hasSmtp) {
+    return { provider: 'smtp', host, port, user, pass, from: smtpFrom };
+  }
+  if (resendApiKey) {
+    return {
+      provider: 'resend',
+      apiKey: resendApiKey,
+      from: emailFrom || 'SSR TechHub <onboarding@resend.dev>',
+    };
+  }
+  return null;
+}
+
+async function sendPasswordResetEmail(
+  toEmail: string,
+  otp: string,
+  studentName: string
+): Promise<{ ok: boolean; error?: string }> {
+  const cfg = getEmailGatewayConfig();
+  if (!cfg) return { ok: false, error: MSG.EMAIL_GATEWAY_NOT_CONFIGURED };
+
+  const safeName = escapeHtml(studentName || 'Student');
+  const safeOtp = escapeHtml(otp);
+  const subject = 'SSR TechHub — Student Password Reset Code';
+  const textBody = [
+    `Hello ${studentName || 'Student'},`,
+    '',
+    `Your SSR TechHub password reset verification code is: ${otp}`,
+    '',
+    'This 6-digit code is valid for 10 minutes. Do not share this code with anyone.',
+    'If you did not request a password reset, you can safely ignore this email.',
+    '',
+    '— SSR TechHub Team',
+  ].join('\n');
+
+  const htmlBody = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff; color: #0f172a;">
+      <div style="padding-bottom: 16px; border-bottom: 2px solid #008FA3; margin-bottom: 20px;">
+        <h2 style="margin: 0; font-size: 20px; color: #008FA3;">SSR TechHub</h2>
+        <p style="margin: 4px 0 0; font-size: 13px; color: #475569;">Student Password Reset Request</p>
+      </div>
+      <p style="font-size: 14px; line-height: 1.6; margin: 0 0 12px;">Hello <strong>${safeName}</strong>,</p>
+      <p style="font-size: 14px; line-height: 1.6; margin: 0 0 16px;">
+        Use the 6-digit verification code below to reset your SSR TechHub student account password:
+      </p>
+      <div style="text-align: center; margin: 24px 0; padding: 16px; background: #ecfeff; border: 1px solid #a5f3fc; border-radius: 10px;">
+        <span style="font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #007285; font-family: monospace;">${safeOtp}</span>
+      </div>
+      <p style="font-size: 13px; color: #475569; line-height: 1.6; margin: 0 0 8px;">
+        This code expires in <strong>10 minutes</strong>. Never share this code with anyone.
+      </p>
+      <p style="font-size: 12px; color: #64748b; line-height: 1.5; margin: 16px 0 0;">
+        If you did not request this password reset, you can safely ignore this email.
+      </p>
+    </div>
+  `.trim();
+
+  if (cfg.provider === 'resend') {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: cfg.from,
+        to: [toEmail],
+        subject,
+        text: textBody,
+        html: htmlBody,
+      }),
+    });
+    if (!resp.ok) {
+      let msg = '';
+      try {
+        const data = (await resp.json()) as { message?: string };
+        msg = typeof data?.message === 'string' ? data.message : '';
+      } catch {
+        // ignore JSON parse error
+      }
+      if (resp.status === 403 || /verify a domain|testing emails/i.test(msg)) {
+        return {
+          ok: false,
+          error: bi(
+            'Resend test mode only allows sending to your own Resend account email. Verify a domain in Resend and set EMAIL_FROM, or configure Gmail SMTP.',
+            'Resend టెస్ట్ మోడ్‌లో మీ Resend అకౌంట్ మెయిల్‌కే మెయిల్స్ వెళ్తాయి. ఇతర స్టూడెంట్స్‌కి పంపడానికి Resend లో డొమైన్ వెరిఫై చేసి EMAIL_FROM పెట్టండి లేదా Gmail SMTP వాడండి.'
+          ),
+        };
+      }
+      console.warn('Email delivery rejected by Resend:', resp.status);
+      return { ok: false, error: MSG.EMAIL_SEND_FAILED };
+    }
+    return { ok: true };
+  }
+
+  try {
+    const transporter = nodemailer.createTransport({
+      host: cfg.host,
+      port: cfg.port,
+      secure: cfg.port === 465,
+      requireTLS: cfg.port === 587,
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 15_000,
+      auth: {
+        user: cfg.user,
+        pass: cfg.pass,
+      },
+    });
+
+    await transporter.sendMail({
+      from: cfg.from,
+      to: toEmail,
+      subject,
+      text: textBody,
+      html: htmlBody,
+    });
+    return { ok: true };
+  } catch (err) {
+    const e = err as { code?: string; responseCode?: number };
+    if (e?.code === 'EAUTH' || e?.responseCode === 535 || e?.responseCode === 534) {
+      const lenNoteEn =
+        /gmail\.com/i.test(cfg.host) && cfg.pass.length !== 16
+          ? ` Your saved SMTP_PASS currently has ${cfg.pass.length} characters (a Google App Password must be exactly 16 letters).`
+          : '';
+      const lenNoteTe =
+        /gmail\.com/i.test(cfg.host) && cfg.pass.length !== 16
+          ? ` ప్రస్తుతం సేవ్ అయిన SMTP_PASS లో ${cfg.pass.length} అక్షరాలు ఉన్నాయి (Google App Password సరిగ్గా 16 అక్షరాలు ఉండాలి).`
+          : '';
+      if (e?.responseCode === 534) {
+        return {
+          ok: false,
+          error: bi(
+            `Google returned error 534 (App Password required). Enable 2-Step Verification and replace SMTP_PASS in Settings → Secrets with a 16-letter App Password from myaccount.google.com/apppasswords.${lenNoteEn}`,
+            `Google 534 ఎర్రర్ పంపింది (App Password అవసరం). 2-Step Verification ఆన్ చేసి, myaccount.google.com/apppasswords నుండి 16 అక్షరాల App Password ని Settings → Secrets లో SMTP_PASS గా పెట్టండి.${lenNoteTe}`
+          ),
+        };
+      }
+      return {
+        ok: false,
+        error: bi(
+          `Google returned error 535 (wrong Gmail or App Password). Make sure SMTP_USER matches the exact Gmail account where you created the 16-letter App Password in SMTP_PASS.${lenNoteEn}`,
+          `Google 535 ఎర్రర్ పంపింది (Gmail లేదా App Password సరిపోలడం లేదు). మీరు ఏ Gmail అకౌంట్‌లో 16 అక్షరాల App Password క్రియేట్ చేశారో, SMTP_USER లో సరిగ్గా అదే Gmail ఉండాలి.${lenNoteTe}`
+        ),
+      };
+    }
+    if (e?.code === 'ESOCKET' || e?.code === 'ECONNECTION' || e?.code === 'ETIMEDOUT') {
+      return {
+        ok: false,
+        error: bi(
+          'Could not connect to the email server. Check SMTP_HOST (smtp.gmail.com) and SMTP_PORT (465 or 587).',
+          'ఇమెయిల్ సర్వర్‌కు కనెక్ట్ కాలేదు. SMTP_HOST (smtp.gmail.com) మరియు SMTP_PORT (465 లేదా 587) సరిచూడండి.'
+        ),
+      };
+    }
+    console.warn('Email delivery rejected by SMTP:', e?.code || 'UNKNOWN', e?.responseCode || '');
+    return { ok: false, error: MSG.EMAIL_SEND_FAILED };
+  }
 }
 
 function generateRecoveryKey(): string {
@@ -1257,6 +1472,417 @@ export function createApp(): express.Express {
         `${maskPhone(phone)} నంబర్‌కు 6 అంకెల OTP పంపబడింది.`
       ),
     });
+  });
+
+  app.get('/api/auth/student-recovery-status', (_req, res) => {
+    res.json({
+      emailConfigured: Boolean(getEmailGatewayConfig()),
+      smsConfigured: Boolean(getSmsGatewayConfig()),
+    });
+  });
+
+  app.post('/api/auth/student-forgot-email-request', async (req, res) => {
+    const rawEmail =
+      typeof req.body?.email === 'string'
+        ? req.body.email.trim()
+        : typeof req.body?.identifier === 'string'
+          ? req.body.identifier.trim()
+          : '';
+    const email = rawEmail.toLowerCase();
+
+    if (!email) {
+      res.status(400).json({ error: MSG.STUDENT_EMAIL_REQUIRED });
+      return;
+    }
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: MSG.EMAIL_INVALID });
+      return;
+    }
+
+    const ipRateKey = `stu_email_otp:${req.ip || 'local'}`;
+    const addrRateKey = `stu_email_addr:${email}`;
+    const now = Date.now();
+    for (const key of [ipRateKey, addrRateKey]) {
+      const entry = otpRateMap.get(key);
+      if (entry && now - entry.lastSentAt < 30_000) {
+        res.status(429).json({ error: MSG.OTP_RATE_LIMITED });
+        return;
+      }
+      if (entry && now - entry.windowStart < 15 * 60_000 && entry.count >= 5) {
+        res.status(429).json({ error: MSG.OTP_RATE_LIMITED });
+        return;
+      }
+    }
+
+    if (!getEmailGatewayConfig()) {
+      res.status(503).json({ error: MSG.EMAIL_GATEWAY_NOT_CONFIGURED });
+      return;
+    }
+
+    const db = getDb();
+    const student = db
+      .prepare(
+        "SELECT id, name, email FROM users WHERE role = 'student' AND LOWER(TRIM(email)) = LOWER(?) LIMIT 1"
+      )
+      .get(email) as { id: number; name: string; email: string } | undefined;
+
+    for (const key of [ipRateKey, addrRateKey]) {
+      const entry = otpRateMap.get(key);
+      if (!entry || now - entry.windowStart >= 15 * 60_000) {
+        otpRateMap.set(key, { count: 1, lastSentAt: now, windowStart: now });
+      } else {
+        otpRateMap.set(key, {
+          count: entry.count + 1,
+          lastSentAt: now,
+          windowStart: entry.windowStart,
+        });
+      }
+    }
+
+    if (!student || !student.email || !isValidEmail(student.email)) {
+      res.status(400).json({ error: MSG.STUDENT_EMAIL_NOT_FOUND });
+      return;
+    }
+
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = hashPassword(otp);
+
+    db.prepare(
+      `UPDATE student_password_resets
+       SET used_at = datetime('now')
+       WHERE user_id = ? AND channel = 'email' AND used_at IS NULL`
+    ).run(student.id);
+
+    const ins = db
+      .prepare(
+        `INSERT INTO student_password_resets (user_id, phone, email, channel, otp_hash, expires_at)
+         VALUES (?, '', ?, 'email', ?, datetime('now', '+10 minutes'))`
+      )
+      .run(student.id, student.email.toLowerCase(), otpHash);
+    const resetId = Number(ins.lastInsertRowid);
+
+    try {
+      const result = await sendPasswordResetEmail(student.email, otp, student.name);
+      if (!result.ok) {
+        db.prepare("UPDATE student_password_resets SET used_at = datetime('now') WHERE id = ?").run(
+          resetId
+        );
+        res.status(502).json({ error: result.error || MSG.EMAIL_SEND_FAILED });
+        return;
+      }
+    } catch {
+      db.prepare("UPDATE student_password_resets SET used_at = datetime('now') WHERE id = ?").run(
+        resetId
+      );
+      res.status(502).json({ error: MSG.EMAIL_SEND_FAILED });
+      return;
+    }
+
+    const masked = maskEmail(student.email) || student.email;
+    res.json({
+      ok: true,
+      maskedEmail: masked,
+      message: bi(
+        `A 6-digit password reset code has been sent to ${masked}. Check your inbox (and spam folder).`,
+        `${masked} ఇమెయిల్‌కు 6 అంకెల పాస్‌వర్డ్ రీసెట్ కోడ్ పంపబడింది. మీ ఇన్‌బాక్స్ (లేదా స్పామ్ ఫోల్డర్) చూడండి.`
+      ),
+    });
+  });
+
+  app.post('/api/auth/student-forgot-email-verify', (req, res) => {
+    const rawEmail =
+      typeof req.body?.email === 'string'
+        ? req.body.email.trim()
+        : typeof req.body?.identifier === 'string'
+          ? req.body.identifier.trim()
+          : '';
+    const email = rawEmail.toLowerCase();
+    const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!email) {
+      res.status(400).json({ error: MSG.STUDENT_EMAIL_REQUIRED });
+      return;
+    }
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: MSG.EMAIL_INVALID });
+      return;
+    }
+    if (!/^\d{6}$/.test(otp)) {
+      res.status(400).json({ error: MSG.OTP_INVALID_OR_EXPIRED });
+      return;
+    }
+    if (newPassword.length < 8) {
+      res.status(400).json({ error: MSG.PASSWORD_WEAK });
+      return;
+    }
+
+    const db = getDb();
+    const student = db
+      .prepare(
+        "SELECT id, email FROM users WHERE role = 'student' AND LOWER(email) = LOWER(?) LIMIT 1"
+      )
+      .get(email) as { id: number; email: string } | undefined;
+
+    if (!student || !student.email) {
+      res.status(400).json({ error: MSG.OTP_INVALID_OR_EXPIRED });
+      return;
+    }
+
+    const resetRow = db
+      .prepare(
+        `SELECT id, otp_hash, attempts
+         FROM student_password_resets
+         WHERE user_id = ? AND channel = 'email' AND LOWER(email) = LOWER(?)
+           AND used_at IS NULL AND datetime(expires_at) > datetime('now')
+         ORDER BY id DESC
+         LIMIT 1`
+      )
+      .get(student.id, student.email) as
+      | { id: number; otp_hash: string; attempts: number }
+      | undefined;
+
+    if (!resetRow) {
+      res.status(400).json({ error: MSG.OTP_INVALID_OR_EXPIRED });
+      return;
+    }
+    if (resetRow.attempts >= 5) {
+      res.status(429).json({ error: MSG.OTP_TOO_MANY_ATTEMPTS });
+      return;
+    }
+    if (!verifyPassword(otp, resetRow.otp_hash)) {
+      db.prepare('UPDATE student_password_resets SET attempts = attempts + 1 WHERE id = ?').run(
+        resetRow.id
+      );
+      res.status(400).json({ error: MSG.OTP_INVALID_OR_EXPIRED });
+      return;
+    }
+
+    db.exec('BEGIN');
+    try {
+      db.prepare("UPDATE student_password_resets SET used_at = datetime('now') WHERE id = ?").run(
+        resetRow.id
+      );
+      db.prepare(
+        'UPDATE users SET password_hash = ?, reset_requested_at = NULL WHERE id = ?'
+      ).run(hashPassword(newPassword), student.id);
+      db.prepare(
+        "UPDATE student_sessions SET is_active = 0, logged_out_at = COALESCE(logged_out_at, datetime('now')) WHERE user_id = ? AND is_active = 1"
+      ).run(student.id);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    res.json({ ok: true, message: MSG.STUDENT_PASSWORD_RESET_DONE });
+  });
+
+  app.post('/api/auth/student-forgot-request', async (req, res) => {
+    const identifierRaw =
+      typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
+    if (!identifierRaw) {
+      res.status(400).json({ error: MSG.FIELD_REQUIRED });
+      return;
+    }
+
+    const isEmail = identifierRaw.includes('@');
+    const normalizedEmail = isEmail ? identifierRaw.toLowerCase() : '';
+    const normalizedPhone = !isEmail ? normalizePhone(identifierRaw) : '';
+    if (isEmail && !isValidEmail(normalizedEmail)) {
+      res.status(400).json({ error: MSG.EMAIL_INVALID });
+      return;
+    }
+    if (!isEmail && !isValidPhone(normalizedPhone)) {
+      res.status(400).json({ error: MSG.PHONE_INVALID });
+      return;
+    }
+
+    const rateKey = `stu_otp:${req.ip || 'local'}`;
+    const now = Date.now();
+    const entry = otpRateMap.get(rateKey);
+    if (entry && now - entry.lastSentAt < 30_000) {
+      res.status(429).json({ error: MSG.OTP_RATE_LIMITED });
+      return;
+    }
+    if (entry && now - entry.windowStart < 15 * 60_000 && entry.count >= 5) {
+      res.status(429).json({ error: MSG.OTP_RATE_LIMITED });
+      return;
+    }
+
+    if (!getSmsGatewayConfig()) {
+      res.status(503).json({ error: MSG.SMS_GATEWAY_NOT_CONFIGURED });
+      return;
+    }
+
+    const db = getDb();
+    const student = db
+      .prepare(
+        isEmail
+          ? "SELECT id, phone FROM users WHERE role = 'student' AND LOWER(email) = LOWER(?) LIMIT 1"
+          : "SELECT id, phone FROM users WHERE role = 'student' AND phone = ? LIMIT 1"
+      )
+      .get(isEmail ? normalizedEmail : normalizedPhone) as
+      | { id: number; phone: string | null }
+      | undefined;
+
+    if (!entry || now - entry.windowStart >= 15 * 60_000) {
+      otpRateMap.set(rateKey, { count: 1, lastSentAt: now, windowStart: now });
+    } else {
+      otpRateMap.set(rateKey, {
+        count: entry.count + 1,
+        lastSentAt: now,
+        windowStart: entry.windowStart,
+      });
+    }
+
+    if (!student || !student.phone || !isValidPhone(student.phone)) {
+      res.status(400).json({
+        error: bi(
+          'No student account with a valid registered 10-digit mobile number was found.',
+          'సరైన 10 అంకెల మొబైల్ నంబర్ ఉన్న విద్యార్థి ఖాతా కనుగొనబడలేదు.'
+        ),
+      });
+      return;
+    }
+
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = hashPassword(otp);
+
+    db.prepare(
+      `UPDATE student_password_resets
+       SET used_at = datetime('now')
+       WHERE user_id = ? AND channel = 'sms' AND used_at IS NULL`
+    ).run(student.id);
+
+    const ins = db
+      .prepare(
+        `INSERT INTO student_password_resets (user_id, phone, channel, otp_hash, expires_at)
+         VALUES (?, ?, 'sms', ?, datetime('now', '+10 minutes'))`
+      )
+      .run(student.id, student.phone, otpHash);
+    const resetId = Number(ins.lastInsertRowid);
+
+    try {
+      const sent = await sendOtpSms(student.phone, otp, 'Student');
+      if (!sent) {
+        db.prepare("UPDATE student_password_resets SET used_at = datetime('now') WHERE id = ?").run(
+          resetId
+        );
+        res.status(502).json({ error: MSG.SERVER_ERROR });
+        return;
+      }
+    } catch {
+      db.prepare("UPDATE student_password_resets SET used_at = datetime('now') WHERE id = ?").run(
+        resetId
+      );
+      res.status(502).json({ error: MSG.SERVER_ERROR });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      maskedPhone: maskPhone(student.phone),
+      message: bi(
+        `A 6-digit verification code has been sent to ${maskPhone(student.phone)}.`,
+        `${maskPhone(student.phone)} నంబర్‌కు 6 అంకెల OTP పంపబడింది.`
+      ),
+    });
+  });
+
+  app.post('/api/auth/student-forgot-verify', (req, res) => {
+    const identifierRaw =
+      typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
+    const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!identifierRaw) {
+      res.status(400).json({ error: MSG.FIELD_REQUIRED });
+      return;
+    }
+    const isEmail = identifierRaw.includes('@');
+    const normalizedEmail = isEmail ? identifierRaw.toLowerCase() : '';
+    const normalizedPhone = !isEmail ? normalizePhone(identifierRaw) : '';
+    if (isEmail && !isValidEmail(normalizedEmail)) {
+      res.status(400).json({ error: MSG.EMAIL_INVALID });
+      return;
+    }
+    if (!isEmail && !isValidPhone(normalizedPhone)) {
+      res.status(400).json({ error: MSG.PHONE_INVALID });
+      return;
+    }
+    if (!/^\d{6}$/.test(otp)) {
+      res.status(400).json({ error: MSG.OTP_INVALID_OR_EXPIRED });
+      return;
+    }
+    if (newPassword.length < 8) {
+      res.status(400).json({ error: MSG.PASSWORD_WEAK });
+      return;
+    }
+
+    const db = getDb();
+    const student = db
+      .prepare(
+        isEmail
+          ? "SELECT id, phone FROM users WHERE role = 'student' AND LOWER(email) = LOWER(?) LIMIT 1"
+          : "SELECT id, phone FROM users WHERE role = 'student' AND phone = ? LIMIT 1"
+      )
+      .get(isEmail ? normalizedEmail : normalizedPhone) as
+      | { id: number; phone: string | null }
+      | undefined;
+
+    if (!student || !student.phone) {
+      res.status(400).json({ error: MSG.OTP_INVALID_OR_EXPIRED });
+      return;
+    }
+
+    const resetRow = db
+      .prepare(
+        `SELECT id, otp_hash, attempts
+         FROM student_password_resets
+         WHERE user_id = ? AND channel = 'sms' AND phone = ?
+           AND used_at IS NULL AND datetime(expires_at) > datetime('now')
+         ORDER BY id DESC
+         LIMIT 1`
+      )
+      .get(student.id, student.phone) as
+      | { id: number; otp_hash: string; attempts: number }
+      | undefined;
+
+    if (!resetRow) {
+      res.status(400).json({ error: MSG.OTP_INVALID_OR_EXPIRED });
+      return;
+    }
+    if (resetRow.attempts >= 5) {
+      res.status(429).json({ error: MSG.OTP_TOO_MANY_ATTEMPTS });
+      return;
+    }
+    if (!verifyPassword(otp, resetRow.otp_hash)) {
+      db.prepare('UPDATE student_password_resets SET attempts = attempts + 1 WHERE id = ?').run(
+        resetRow.id
+      );
+      res.status(400).json({ error: MSG.OTP_INVALID_OR_EXPIRED });
+      return;
+    }
+
+    db.exec('BEGIN');
+    try {
+      db.prepare("UPDATE student_password_resets SET used_at = datetime('now') WHERE id = ?").run(
+        resetRow.id
+      );
+      db.prepare(
+        'UPDATE users SET password_hash = ?, reset_requested_at = NULL WHERE id = ?'
+      ).run(hashPassword(newPassword), student.id);
+      db.prepare(
+        "UPDATE student_sessions SET is_active = 0, logged_out_at = COALESCE(logged_out_at, datetime('now')) WHERE user_id = ? AND is_active = 1"
+      ).run(student.id);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    res.json({ ok: true, message: MSG.STUDENT_PASSWORD_RESET_DONE });
   });
 
   app.post('/api/auth/admin-forgot-verify', (req, res) => {
@@ -2779,13 +3405,13 @@ export function createApp(): express.Express {
 
     const rows = db
       .prepare(
-        `SELECT u.id, u.name, u.email, u.phone, u.student_type, u.created_at,
+        `SELECT u.id, u.name, u.email, u.phone, u.student_type, u.created_at, u.reset_requested_at,
                 m.id AS membership_id, m.membership_code, m.status AS membership_status,
                 m.remaining_hours, m.total_hours, m.expires_at
          FROM users u
          LEFT JOIN memberships m ON m.user_id = u.id
          WHERE ${conditions.join(' AND ')}
-         ORDER BY u.created_at DESC, u.id DESC`
+         ORDER BY CASE WHEN u.reset_requested_at IS NOT NULL THEN 0 ELSE 1 END, u.created_at DESC, u.id DESC`
       )
       .all(...params) as Array<{
       id: number;
@@ -2794,6 +3420,7 @@ export function createApp(): express.Express {
       phone: string | null;
       student_type: 'online' | 'in_person';
       created_at: string;
+      reset_requested_at: string | null;
       membership_id: number | null;
       membership_code: string | null;
       membership_status: string | null;
@@ -2865,6 +3492,7 @@ export function createApp(): express.Express {
           phone: r.phone,
           studentType: r.student_type,
           createdAt: r.created_at,
+          resetRequestedAt: r.reset_requested_at,
           enrollments: enrollMap.get(r.id) || [],
           completedModulesCount: modStats.completed,
           totalModulesCount: modStats.total,
@@ -3190,8 +3818,11 @@ export function createApp(): express.Express {
 
     if (newPassword) {
       db.prepare(
-        'UPDATE users SET name = ?, email = ?, phone = ?, student_type = ?, password_hash = ? WHERE id = ?'
+        'UPDATE users SET name = ?, email = ?, phone = ?, student_type = ?, password_hash = ?, reset_requested_at = NULL WHERE id = ?'
       ).run(name, emailRaw || null, phoneRaw, studentType, hashPassword(newPassword), id);
+      db.prepare(
+        "UPDATE student_sessions SET is_active = 0, logged_out_at = COALESCE(logged_out_at, datetime('now')) WHERE user_id = ? AND is_active = 1"
+      ).run(id);
     } else {
       db.prepare('UPDATE users SET name = ?, email = ?, phone = ?, student_type = ? WHERE id = ?').run(
         name,
