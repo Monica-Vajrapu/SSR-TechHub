@@ -10,6 +10,7 @@ import {
   Square,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { CoursePaywallPopup } from '../components/CoursePaywallPopup';
 import { ModuleTestModal } from '../components/ModuleTestModal';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
@@ -22,8 +23,9 @@ interface CourseDetailPageProps {
 }
 
 export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
-  const { user } = useAuth();
+  const { user, membership } = useAuth();
   const [course, setCourse] = useState<Course | null>(null);
+  const [lockedCourse, setLockedCourse] = useState<Course | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [updatingProgress, setUpdatingProgress] = useState(false);
@@ -35,15 +37,19 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setLockedCourse(null);
     apiRequest<{ course: Course }>(`/api/courses/${encodeURIComponent(slug)}`)
       .then((res) => {
         if (!active) return;
         if (!res.course.enrolled) {
-          // Gate unpaid courses: open the Payment Details page first
-          onNavigate(`/courses/${encodeURIComponent(slug)}/payment`);
+          // Show Gemini-style payment alert popup for locked courses
+          setLockedCourse(res.course);
+          setCourse(null);
+          setError(null);
           return;
         }
         setCourse(res.course);
+        setLockedCourse(null);
         setError(null);
       })
       .catch((err) => {
@@ -101,6 +107,47 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
         <div className="h-6 w-36 bg-slate-200 rounded animate-pulse" />
         <div className="h-44 bg-white border border-slate-200 rounded-xl p-8 animate-pulse" />
         <div className="h-72 bg-white border border-slate-200 rounded-xl p-8 animate-pulse" />
+      </div>
+    );
+  }
+
+  if (lockedCourse) {
+    return (
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-20 text-center space-y-4">
+        <div className="h-14 w-14 rounded-2xl bg-cyan-100 text-[#007285] mx-auto flex items-center justify-center">
+          <Lock className="h-7 w-7" />
+        </div>
+        <h1 className="font-display text-2xl font-bold text-slate-900">
+          {lockedCourse.name} is Locked
+        </h1>
+        <p className="text-sm text-slate-600">
+          Complete the fee payment to unlock all modules, topics, tests, and your Student ID Card.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => onNavigate(`/courses/${encodeURIComponent(lockedCourse.slug)}/payment`)}
+            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-sm font-bold hover:brightness-105"
+          >
+            Pay {formatINR(lockedCourse.fee)} &amp; Unlock
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('/')}
+            className="px-5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-50"
+          >
+            Back to Courses
+          </button>
+        </div>
+
+        <CoursePaywallPopup
+          course={lockedCourse}
+          hasActiveMembership={membership?.status === 'active'}
+          onClose={() => onNavigate('/')}
+          onProceedToPayment={(targetSlug) =>
+            onNavigate(`/courses/${encodeURIComponent(targetSlug)}/payment`)
+          }
+        />
       </div>
     );
   }

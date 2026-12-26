@@ -63,38 +63,44 @@
   transform: rotateY(180deg);
 }
 
-@keyframes marquee-scroll {
+@keyframes marquee-rtl-single {
   0% {
     transform: translateX(0%);
   }
+  92% {
+    transform: translateX(calc(-100% + 100cqw));
+  }
   100% {
-    transform: translateX(-50%);
+    transform: translateX(calc(-100% + 100cqw));
   }
 }
 
-@keyframes marquee-scroll-reverse {
-  0% {
-    transform: translateX(-50%);
-  }
-  100% {
-    transform: translateX(0%);
-  }
+.marquee-container {
+  container-type: inline-size;
+  overflow: hidden;
 }
 
 .marquee-track {
   display: flex;
   width: max-content;
-  animation: marquee-scroll 34s linear infinite;
+  animation: marquee-rtl-single 24s linear infinite;
 }
 
 .marquee-track-reverse {
   display: flex;
   width: max-content;
-  animation: marquee-scroll-reverse 38s linear infinite;
+  animation: marquee-rtl-single 28s linear infinite;
+}
+
+.marquee-courses {
+  display: flex;
+  width: max-content;
+  animation: marquee-rtl-single 42s linear infinite;
 }
 
 .marquee-pause:hover .marquee-track,
-.marquee-pause:hover .marquee-track-reverse {
+.marquee-pause:hover .marquee-track-reverse,
+.marquee-pause:hover .marquee-courses {
   animation-play-state: paused;
 }
 
@@ -120,7 +126,8 @@
     transition-duration: 0.01ms !important;
   }
   .marquee-track,
-  .marquee-track-reverse {
+  .marquee-track-reverse,
+  .marquee-courses {
     animation: none !important;
   }
 }

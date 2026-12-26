@@ -3,28 +3,48 @@ import { useEffect, useState } from 'react';
 import { buildWhatsAppUrl, SITE_CONFIG } from '../lib/siteConfig';
 import { WhatsAppIcon } from './SocialIcons';
 
-const STORAGE_KEY = 'ssr_techhub_offer_popup_seen_v1';
+const STORAGE_KEY = 'ssr_techhub_lab_section_popup_seen_v2';
 
 interface OfferWelcomePopupProps {
+  targetSectionId?: string;
   onExploreCourses: () => void;
   onClaimLabPass: () => void;
 }
 
 export function OfferWelcomePopup({
+  targetSectionId = 'computer-lab',
   onExploreCourses,
   onClaimLabPass,
 }: OfferWelcomePopupProps) {
   const [visible, setVisible] = useState(false);
 
+  // ONLY show when the user actually scrolls to the Membership Card section (#computer-lab)
   useEffect(() => {
     try {
       if (window.sessionStorage.getItem(STORAGE_KEY) === '1') return;
     } catch {
-      // ignore sessionStorage access errors
+      // ignore sessionStorage errors
     }
-    const timer = window.setTimeout(() => setVisible(true), 2200);
-    return () => window.clearTimeout(timer);
-  }, []);
+
+    const sectionEl = document.getElementById(targetSectionId);
+    if (!sectionEl || typeof IntersectionObserver === 'undefined') return;
+
+    let triggered = false;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const isInView = entries.some((entry) => entry.isIntersecting);
+        if (isInView && !triggered) {
+          triggered = true;
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.35 }
+    );
+
+    observer.observe(sectionEl);
+    return () => observer.disconnect();
+  }, [targetSectionId]);
 
   const dismiss = () => {
     setVisible(false);
@@ -58,7 +78,6 @@ export function OfferWelcomePopup({
         className="relative w-full max-w-md rounded-2xl overflow-hidden bg-white border border-teal-200 shadow-2xl popup-enter"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Logo-colored Gradient Header */}
         <div className="bg-gradient-to-br from-[#007285] via-[#008FA3] to-[#68C770] text-white px-6 pt-6 pb-7 relative">
           <button
             type="button"
@@ -71,18 +90,17 @@ export function OfferWelcomePopup({
 
           <p className="inline-flex items-center gap-1.5 text-xs font-bold text-[#dfffe3] mb-2">
             <Sparkles className="h-3.5 w-3.5" />
-            <span>SSR TechHub Student Special</span>
+            <span>Computer Lab Membership Card</span>
           </p>
           <h3 className="font-display text-2xl font-extrabold leading-tight">
-            Computer Lab Membership — ₹{SITE_CONFIG.labFee}
+            Unlock Lab Access for ₹{SITE_CONFIG.labFee}
           </h3>
           <p className="text-sm text-cyan-50 mt-2 leading-relaxed">
-            Unlock dedicated practice systems, your official barcode Member ID, and tuition
+            Get dedicated practice workstations, your official barcode Member ID card, and tuition
             savings across all 13 career courses.
           </p>
         </div>
 
-        {/* Benefits */}
         <div className="p-6 space-y-4">
           <ul className="space-y-2.5 text-sm text-slate-700">
             <li className="flex items-start gap-2.5">
@@ -114,7 +132,7 @@ export function OfferWelcomePopup({
               }}
               className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#007285] via-[#008FA3] to-[#22B59A] text-white text-sm font-bold hover:brightness-105 transition-all"
             >
-              <span>View Lab Membership Card</span>
+              <span>Explore Lab Pass Details</span>
               <ArrowRight className="h-4 w-4" />
             </button>
 

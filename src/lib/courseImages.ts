@@ -12,6 +12,11 @@ import canvaImg from '../assets/images/domain_design_canva_1797999165686.jpg';
 import digitalMarketingImg from '../assets/images/domain_digital_marketing_1797999166898.jpg';
 import tallyImg from '../assets/images/domain_office_accounting_1797999166936.jpg';
 import labShowcaseImg from '../assets/images/hero_computer_lab_1797575662498.jpg';
+import hardwareBannerImg from '../assets/images/domain_hardware_banner_1798258877822.jpg';
+import marketingBannerImg from '../assets/images/domain_marketing_banner_1798258876058.jpg';
+import officeBannerImg from '../assets/images/domain_office_banner_1798258876090.jpg';
+import softwareBannerImg from '../assets/images/domain_software_banner_1798258876437.jpg';
+import webDesignBannerImg from '../assets/images/domain_web_design_banner_1798258877037.jpg';
 
 export type CourseCategoryKey =
   | 'All'
@@ -38,11 +43,11 @@ export const COURSE_COVER_IMAGES: Record<string, string> = {
 };
 
 export const DOMAIN_IMAGES = {
-  coding: fullstackImg,
-  design: canvaImg,
-  marketing: digitalMarketingImg,
-  office: tallyImg,
-  hardware: hardwareImg,
+  coding: softwareBannerImg,
+  design: webDesignBannerImg,
+  marketing: marketingBannerImg,
+  office: officeBannerImg,
+  hardware: hardwareBannerImg,
   lab: labShowcaseImg,
 };
 

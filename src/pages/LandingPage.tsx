@@ -2,8 +2,6 @@ import {
   ArrowRight,
   Award,
   BookOpen,
-  ChevronLeft,
-  ChevronRight,
   Code2,
   Cpu,
   Eye,
@@ -14,8 +12,9 @@ import {
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import heroBannerImg from '../assets/images/ssr_techhub_courses_focus_1797937039036.jpg';
+import { CoursePaywallPopup } from '../components/CoursePaywallPopup';
 import { CourseQuickViewPopup } from '../components/CourseQuickViewPopup';
 import { MembershipCard } from '../components/MembershipCard';
 import { OfferWelcomePopup } from '../components/OfferWelcomePopup';
@@ -161,7 +160,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
   const [categoryFilter, setCategoryFilter] = useState<CourseCategoryKey>('All');
   const [modeFilter, setModeFilter] = useState<'All' | 'In-person' | 'Online' | 'Both'>('All');
   const [quickViewCourse, setQuickViewCourse] = useState<Course | null>(null);
-  const carouselRef = useRef<HTMLDivElement>(null);
+  const [paywallCourse, setPaywallCourse] = useState<Course | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -169,7 +168,13 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
     apiRequest<{ courses: Course[] }>('/api/courses')
       .then((res) => {
         if (active) {
-          setCourses(res.courses);
+          const seen = new Set<string>();
+          const uniqueCourses = res.courses.filter((c) => {
+            if (seen.has(c.slug)) return false;
+            seen.add(c.slug);
+            return true;
+          });
+          setCourses(uniqueCourses);
           setError(null);
         }
       })
@@ -223,20 +228,11 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
     jumpToCatalog({ category: 'All', mode: 'All', query: heroSearch.trim() });
   };
 
-  const scrollCarousel = (direction: 'left' | 'right') => {
-    const el = carouselRef.current;
-    if (!el) return;
-    const distance = Math.max(280, Math.floor(el.clientWidth * 0.78));
-    el.scrollBy({
-      left: direction === 'left' ? -distance : distance,
-      behavior: 'smooth',
-    });
-  };
-
   return (
     <div className="bg-white text-slate-900">
-      {/* Offer Welcome Popup (dismissible once per session) */}
+      {/* Membership Card Offer Popup (ONLY opens when user scrolls to #computer-lab) */}
       <OfferWelcomePopup
+        targetSectionId="computer-lab"
         onExploreCourses={() => jumpToCatalog({ category: 'All', mode: 'All', query: '' })}
         onClaimLabPass={jumpToLab}
       />
@@ -246,6 +242,14 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
         course={quickViewCourse}
         onClose={() => setQuickViewCourse(null)}
         onNavigate={onNavigate}
+      />
+
+      {/* Gemini-style Course Locked / Payment Required Popup */}
+      <CoursePaywallPopup
+        course={paywallCourse}
+        hasActiveMembership={membership?.status === 'active'}
+        onClose={() => setPaywallCourse(null)}
+        onProceedToPayment={(slug) => onNavigate(`/courses/${slug}/payment`)}
       />
 
       {/* 1. Full-Width Image-First Hero with Logo-Color Gradient Backdrop */}
@@ -386,13 +390,13 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
 
       {/* Smooth Scrolling Highlight Ticker Strip (SSR TechHub Logo Gradient) */}
       <div
-        className="bg-gradient-to-r from-[#007285] via-[#008FA3] to-[#22B59A] text-white py-3 overflow-hidden marquee-pause border-b border-teal-700/30"
+        className="bg-gradient-to-r from-[#007285] via-[#008FA3] to-[#22B59A] text-white py-3 marquee-container marquee-pause border-b border-teal-700/30"
         aria-label="SSR TechHub highlights"
       >
-        <div className="marquee-track items-center gap-10">
-          {[...HIGHLIGHT_TICKER, ...HIGHLIGHT_TICKER].map((item, idx) => (
+        <div className="marquee-track items-center gap-10 px-4">
+          {HIGHLIGHT_TICKER.map((item) => (
             <span
-              key={`${item}-${idx}`}
+              key={item}
               className="inline-flex items-center gap-2.5 text-xs sm:text-sm font-semibold whitespace-nowrap"
             >
               <Sparkles className="h-3.5 w-3.5 text-[#a8f5b8] shrink-0" />
@@ -402,93 +406,47 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
         </div>
       </div>
 
-      {/* 2. Featured Courses Horizontal Scrolling Carousel (Unique Photos + Quick View Popup) */}
+      {/* 2. Featured Courses Names-Only Horizontal Scrolling Strip (Right-to-Left, Zero Duplicates) */}
       {!loading && !error && courses.length > 0 && (
         <section className="bg-gradient-to-b from-emerald-50/70 via-cyan-50/40 to-white border-b border-teal-100/80">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12 lg:py-14">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-7 sm:py-9">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-5">
               <div>
                 <p className="text-xs font-bold text-[#008FA3] mb-1">
-                  Swipe or scroll horizontally · Click any card for Quick View
+                  Hover to pause · Click any course name for Quick View
                 </p>
                 <h2 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
                   Featured SSR TechHub Courses
                 </h2>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => scrollCarousel('left')}
-                  aria-label="Scroll featured courses left"
-                  className="h-10 w-10 rounded-full border border-teal-200 bg-white text-[#007285] hover:bg-[#008FA3] hover:text-white transition-colors flex items-center justify-center shadow-xs"
-                >
-                  <ChevronLeft className="h-5 w-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => scrollCarousel('right')}
-                  aria-label="Scroll featured courses right"
-                  className="h-10 w-10 rounded-full border border-teal-200 bg-white text-[#007285] hover:bg-[#008FA3] hover:text-white transition-colors flex items-center justify-center shadow-xs"
-                >
-                  <ChevronRight className="h-5 w-5" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => jumpToCatalog({ category: 'All', mode: 'All', query: '' })}
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#008FA3] hover:text-[#007285] whitespace-nowrap shrink-0 self-start sm:self-auto"
+              >
+                <span>View all {courses.length} courses</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
             </div>
 
-            <div
-              ref={carouselRef}
-              className="flex gap-5 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-3"
-            >
-              {courses.map((course) => {
-                const coverImg = getCourseCoverImage(course.slug);
-                const category = getCourseCategory(course.slug);
-                return (
+            <div className="relative marquee-container marquee-pause py-2">
+              <div className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-[#f2fbfb] to-transparent z-10" />
+              <div className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-[#f2fbfb] to-transparent z-10" />
+              <div className="marquee-courses items-center gap-4 px-2">
+                {courses.map((course) => (
                   <button
                     key={`carousel-${course.id}`}
                     type="button"
                     onClick={() => setQuickViewCourse(course)}
-                    className="group snap-start shrink-0 w-[280px] sm:w-[310px] rounded-2xl overflow-hidden bg-white border border-teal-200/80 text-left hover:border-[#008FA3] hover:shadow-lg hover:shadow-teal-900/10 transition-all flex flex-col"
+                    className="group shrink-0 inline-flex items-center gap-2.5 px-6 py-3 rounded-xl bg-white border border-teal-200/90 text-slate-800 hover:text-white hover:bg-gradient-to-r hover:from-[#007285] hover:via-[#008FA3] hover:to-[#22B59A] hover:border-transparent shadow-xs hover:shadow-md hover:shadow-teal-900/15 transition-all whitespace-nowrap cursor-pointer"
                   >
-                    <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-900">
-                      <img
-                        src={coverImg}
-                        alt={course.name}
-                        loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#003b46]/85 via-transparent to-transparent" />
-                      <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] font-semibold text-white">
-                        <span className="bg-[#007285]/85 backdrop-blur-xs px-2 py-0.5 rounded">
-                          {category}
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[#a8f5b8]">
-                          <Eye className="h-3.5 w-3.5" />
-                          <span>Quick View</span>
-                        </span>
-                      </div>
-                    </div>
-                    <div className="p-4 flex-1 flex flex-col justify-between gap-2 w-full">
-                      <div>
-                        <h3 className="font-display text-base font-bold text-slate-900 group-hover:text-[#008FA3] transition-colors line-clamp-1">
-                          {course.name}
-                        </h3>
-                        <p className="text-xs text-slate-500 mt-1 tabular-nums">
-                          {course.duration} · {course.mode}
-                        </p>
-                      </div>
-                      <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                        <span className="font-mono-tabular text-base font-extrabold text-[#007285]">
-                          {formatINR(course.fee)}
-                        </span>
-                        <span className="text-xs font-bold text-[#22B59A] group-hover:translate-x-0.5 transition-transform inline-flex items-center gap-1">
-                          <span>Preview</span>
-                          <ArrowRight className="h-3.5 w-3.5" />
-                        </span>
-                      </div>
-                    </div>
+                    <span className="h-2 w-2 rounded-full bg-[#22B59A] group-hover:bg-[#a8f5b8] shrink-0 transition-colors" />
+                    <span className="font-display text-base sm:text-lg font-bold tracking-tight">
+                      {course.name}
+                    </span>
                   </button>
-                );
-              })}
+                ))}
+              </div>
             </div>
           </div>
         </section>
@@ -758,13 +716,13 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            onNavigate(
-                              course.enrolled
-                                ? `/courses/${course.slug}`
-                                : `/courses/${course.slug}/payment`
-                            )
-                          }
+                          onClick={() => {
+                            if (course.enrolled) {
+                              onNavigate(`/courses/${course.slug}`);
+                            } else {
+                              setPaywallCourse(course);
+                            }
+                          }}
                           className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-white text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
                             course.enrolled
                               ? 'bg-emerald-700 hover:bg-emerald-800'
@@ -825,11 +783,11 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             <p className="text-center text-xs font-medium text-cyan-100/90">
               Core technologies, software &amp; platforms taught inside SSR TechHub courses
             </p>
-            <div className="relative overflow-hidden marquee-pause py-1">
-              <div className="marquee-track-reverse items-center gap-4">
-                {[...TOOLS_COVERED, ...TOOLS_COVERED].map((tool, idx) => (
+            <div className="relative marquee-container marquee-pause py-1">
+              <div className="marquee-track items-center gap-4 px-2">
+                {TOOLS_COVERED.map((tool) => (
                   <span
-                    key={`${tool}-${idx}`}
+                    key={tool}
                     className="px-4 py-2 rounded-lg bg-white/10 border border-white/20 text-sm font-display font-semibold text-white whitespace-nowrap backdrop-blur-xs"
                   >
                     {tool}

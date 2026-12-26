@@ -14,6 +14,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { AlertPopup } from '../components/AlertPopup';
 import { BrandLogo } from '../components/BrandLogo';
 import { MockRazorpayModal } from '../components/MockRazorpayModal';
 import { PasswordInput } from '../components/PasswordInput';
@@ -78,7 +79,9 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
   const [studentPassword, setStudentPassword] = useState('');
   const [studentLoading, setStudentLoading] = useState(false);
   const [studentError, setStudentError] = useState<string | null>(null);
+  const [studentFieldError, setStudentFieldError] = useState<'none' | 'id' | 'pass' | 'both'>('none');
   const [studentNotice, setStudentNotice] = useState<string | null>(null);
+  const [loginAlert, setLoginAlert] = useState<{ title: string; message: string; variant?: 'error' | 'warning' } | null>(null);
 
   // Student Forgot Password Recovery state (direct to student's registered email)
   const [stuForgotMode, setStuForgotMode] = useState<'none' | 'choose' | 'email_verify' | 'otp_verify'>('none');
@@ -110,6 +113,7 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
   const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminError, setAdminError] = useState<string | null>(null);
+  const [adminFieldError, setAdminFieldError] = useState<'none' | 'email' | 'pass' | 'both'>('none');
   const [adminNotice, setAdminNotice] = useState<string | null>(null);
 
   // One-time Recovery Key backup card shown right after Admin setup or password reset
@@ -333,27 +337,34 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
   const handleStudentLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setStudentError(null);
+    setStudentFieldError('none');
 
     const identifier = studentIdentifier.trim();
     if (!identifier) {
-      setStudentError(UI_ERRORS.FIELD_REQUIRED + ' ' + UI_ERRORS.IDENTIFIER_REQUIRED);
+      const msg = UI_ERRORS.FIELD_REQUIRED + ' ' + UI_ERRORS.IDENTIFIER_REQUIRED;
+      setStudentFieldError('id');
+      setLoginAlert({ title: 'Login Details Required', message: msg, variant: 'error' });
       return;
     }
     if (identifier.includes('@')) {
       if (!isValidEmail(identifier)) {
-        setStudentError(UI_ERRORS.EMAIL_INVALID);
+        setStudentFieldError('id');
+        setLoginAlert({ title: 'Invalid Email Format', message: UI_ERRORS.EMAIL_INVALID, variant: 'error' });
         return;
       }
     } else if (!isValidPhone(identifier)) {
-      setStudentError(UI_ERRORS.PHONE_INVALID);
+      setStudentFieldError('id');
+      setLoginAlert({ title: 'Invalid Phone Number', message: UI_ERRORS.PHONE_INVALID, variant: 'error' });
       return;
     }
     if (!studentPassword) {
-      setStudentError(UI_ERRORS.FIELD_REQUIRED);
+      setStudentFieldError('pass');
+      setLoginAlert({ title: 'Password Required', message: UI_ERRORS.FIELD_REQUIRED, variant: 'error' });
       return;
     }
     if (studentPassword.length < 8) {
-      setStudentError(UI_ERRORS.PASSWORD_WEAK);
+      setStudentFieldError('pass');
+      setLoginAlert({ title: 'Invalid Password', message: UI_ERRORS.PASSWORD_WEAK, variant: 'error' });
       return;
     }
 
@@ -372,13 +383,18 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
         }),
       });
 
-      // Immediately redirect authenticated student to Dashboard (or intended course route)
       setSession(res.token, res.user, res.membership, false);
       const safeTarget =
         nextPath.startsWith('/courses/') || nextPath === '/student' ? nextPath : '/student';
       onNavigate(safeTarget);
     } catch (err) {
-      setStudentError(err instanceof Error ? err.message : 'Login failed.');
+      const msg = err instanceof Error ? err.message : 'Login failed.';
+      setStudentFieldError('both');
+      setLoginAlert({
+        title: 'Wrong Login Credentials',
+        message: msg,
+        variant: 'error',
+      });
     } finally {
       setStudentLoading(false);
     }
@@ -449,16 +465,20 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
       return;
     }
 
+    setAdminFieldError('none');
     if (!isValidEmail(adminEmail)) {
-      setAdminError(UI_ERRORS.EMAIL_INVALID);
+      setAdminFieldError('email');
+      setLoginAlert({ title: 'Invalid Admin Email', message: UI_ERRORS.EMAIL_INVALID, variant: 'error' });
       return;
     }
     if (!adminPassword) {
-      setAdminError(UI_ERRORS.FIELD_REQUIRED);
+      setAdminFieldError('pass');
+      setLoginAlert({ title: 'Password Required', message: UI_ERRORS.FIELD_REQUIRED, variant: 'error' });
       return;
     }
     if (adminPassword.length < 8) {
-      setAdminError(UI_ERRORS.PASSWORD_WEAK);
+      setAdminFieldError('pass');
+      setLoginAlert({ title: 'Invalid Password', message: UI_ERRORS.PASSWORD_WEAK, variant: 'error' });
       return;
     }
 
@@ -476,7 +496,14 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
       onNavigate('/admin');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Admin login failed.';
-      setAdminError(msg);
+      setAdminFieldError('both');
+      setLoginAlert({
+        title: msg.includes('No saved Admin password was found')
+          ? 'Admin Setup Needed'
+          : 'Wrong Admin Credentials',
+        message: msg,
+        variant: msg.includes('No saved Admin password was found') ? 'warning' : 'error',
+      });
       if (msg.includes('No saved Admin password was found')) {
         setAdminServerNeedsSetup(true);
       }
@@ -836,10 +863,20 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                 id="stu-identifier"
                 type="text"
                 value={studentIdentifier}
-                onChange={(e) => setStudentIdentifier(e.target.value)}
+                onChange={(e) => {
+                  setStudentIdentifier(e.target.value);
+                  if (studentFieldError === 'id' || studentFieldError === 'both') {
+                    setStudentFieldError('none');
+                  }
+                }}
                 placeholder="email@example.com or 9876543210"
                 autoComplete="username"
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-600"
+                aria-invalid={studentFieldError === 'id' || studentFieldError === 'both'}
+                className={`w-full px-3.5 py-2.5 rounded-lg border text-sm text-slate-900 focus:outline-none focus:ring-2 transition-colors ${
+                  studentFieldError === 'id' || studentFieldError === 'both'
+                    ? 'border-red-500 bg-red-50/70 focus:ring-red-500'
+                    : 'border-slate-300 focus:ring-cyan-600'
+                }`}
               />
             </div>
 
@@ -855,6 +892,7 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                   type="button"
                   onClick={() => {
                     setStudentError(null);
+                    setStudentFieldError('none');
                     setStudentNotice(null);
                     setStuForgotError(null);
                     setStuForgotSuccess(null);
@@ -869,10 +907,20 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
               <PasswordInput
                 id="stu-password"
                 value={studentPassword}
-                onChange={(e) => setStudentPassword(e.target.value)}
+                onChange={(e) => {
+                  setStudentPassword(e.target.value);
+                  if (studentFieldError === 'pass' || studentFieldError === 'both') {
+                    setStudentFieldError('none');
+                  }
+                }}
                 placeholder="Enter your password"
                 autoComplete="current-password"
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-600"
+                aria-invalid={studentFieldError === 'pass' || studentFieldError === 'both'}
+                className={`w-full px-3.5 py-2.5 rounded-lg border text-sm text-slate-900 focus:outline-none focus:ring-2 transition-colors ${
+                  studentFieldError === 'pass' || studentFieldError === 'both'
+                    ? 'border-red-500 bg-red-50/70 focus:ring-red-500'
+                    : 'border-slate-300 focus:ring-cyan-600'
+                }`}
               />
             </div>
 
@@ -1544,14 +1592,22 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                     id="adm-email"
                     type="email"
                     value={adminEmail}
-                    onChange={(e) => setAdminEmail(e.target.value)}
+                    onChange={(e) => {
+                      setAdminEmail(e.target.value);
+                      if (adminFieldError === 'email' || adminFieldError === 'both') {
+                        setAdminFieldError('none');
+                      }
+                    }}
                     readOnly={adminSetupRequired}
                     placeholder={officialAdminEmail}
                     autoComplete="username"
-                    className={`w-full px-3.5 py-2.5 rounded-lg border text-sm font-mono-tabular focus:outline-none focus:ring-2 focus:ring-cyan-600 ${
+                    aria-invalid={adminFieldError === 'email' || adminFieldError === 'both'}
+                    className={`w-full px-3.5 py-2.5 rounded-lg border text-sm font-mono-tabular focus:outline-none focus:ring-2 transition-colors ${
                       adminSetupRequired
                         ? 'border-slate-200 bg-slate-50 text-slate-700'
-                        : 'border-slate-300 text-slate-900'
+                        : adminFieldError === 'email' || adminFieldError === 'both'
+                          ? 'border-red-500 bg-red-50/70 text-slate-900 focus:ring-red-500'
+                          : 'border-slate-300 text-slate-900 focus:ring-cyan-600'
                     }`}
                   />
                 </div>
@@ -1588,14 +1644,24 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                   <PasswordInput
                     id="adm-password"
                     value={adminPassword}
-                    onChange={(e) => setAdminPassword(e.target.value)}
+                    onChange={(e) => {
+                      setAdminPassword(e.target.value);
+                      if (adminFieldError === 'pass' || adminFieldError === 'both') {
+                        setAdminFieldError('none');
+                      }
+                    }}
                     placeholder={
                       adminSetupRequired
                         ? 'Create strong password (min 8 chars)'
                         : 'Enter administrator password'
                     }
                     autoComplete={adminSetupRequired ? 'new-password' : 'current-password'}
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-600"
+                    aria-invalid={adminFieldError === 'pass' || adminFieldError === 'both'}
+                    className={`w-full px-3.5 py-2.5 rounded-lg border text-sm text-slate-900 focus:outline-none focus:ring-2 transition-colors ${
+                      !adminSetupRequired && (adminFieldError === 'pass' || adminFieldError === 'both')
+                        ? 'border-red-500 bg-red-50/70 focus:ring-red-500'
+                        : 'border-slate-300 focus:ring-cyan-600'
+                    }`}
                   />
                 </div>
 
@@ -1695,6 +1761,15 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
           </div>
         )}
       </div>
+
+      <AlertPopup
+        open={Boolean(loginAlert)}
+        variant={loginAlert?.variant || 'error'}
+        title={loginAlert?.title || 'Login Error'}
+        message={loginAlert?.message || ''}
+        primaryLabel="Try Again"
+        onClose={() => setLoginAlert(null)}
+      />
     </div>
   );
 }

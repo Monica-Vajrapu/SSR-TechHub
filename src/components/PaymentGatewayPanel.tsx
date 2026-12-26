@@ -14,6 +14,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { AlertPopup } from './AlertPopup';
 import { apiRequest } from '../lib/api';
 import { formatINR } from '../lib/i18n';
 import { loadRazorpayScript } from '../lib/razorpay';
@@ -87,6 +88,7 @@ export function PaymentGatewayPanel({
   const [submittingUtr, setSubmittingUtr] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
+  const [paymentAlert, setPaymentAlert] = useState<{ title: string; message: string; variant?: 'error' | 'warning' } | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
@@ -202,26 +204,29 @@ export function PaymentGatewayPanel({
                 membership: verified.membership ?? null,
               });
             } catch (err) {
-              setError(
+              const msg =
                 err instanceof Error
                   ? err.message
-                  : 'Payment signature verification failed. Contact support with your Payment ID.'
-              );
+                  : 'Payment signature verification failed. Contact support with your Payment ID.';
+              setError(msg);
+              setPaymentAlert({ title: 'Payment Verification Failed', message: msg, variant: 'error' });
             }
           },
           modal: {
             ondismiss: () => {
-              setError(
-                'Payment window closed before completion. Course remains locked until real payment is completed. / చెల్లింపు పూర్తి కాలేదు.'
-              );
+              const msg =
+                'Payment window closed before completion. Course remains locked until payment is completed. / చెల్లింపు పూర్తి కాలేదు.';
+              setError(msg);
+              setPaymentAlert({ title: 'Payment Not Completed', message: msg, variant: 'warning' });
             },
           },
         });
         rzp.on?.('payment.failed', (failRes) => {
-          setError(
+          const msg =
             failRes?.error?.description ||
-              'Payment failed at the bank or gateway. No money was deducted (or will be auto-refunded).'
-          );
+            'Payment failed at the bank or gateway. No money was deducted (or will be auto-refunded).';
+          setError(msg);
+          setPaymentAlert({ title: 'Payment Failed', message: msg, variant: 'error' });
         });
         rzp.open();
         return;
@@ -251,11 +256,15 @@ export function PaymentGatewayPanel({
     setStatusMessage(null);
     const cleanUtr = utrInput.trim();
     if (!cleanUtr) {
-      setError('Please fill this field — enter your 12-digit Bank UTR / UPI Reference number.');
+      const msg = 'Please enter your 12-digit Bank UTR / UPI Reference number.';
+      setError(msg);
+      setPaymentAlert({ title: 'UTR Number Required', message: msg, variant: 'warning' });
       return;
     }
     if (cleanUtr.length < 10 || cleanUtr.length > 24) {
-      setError('Enter a valid 10 to 24 character Bank UTR / UPI Reference number.');
+      const msg = 'Enter a valid 10 to 24 character Bank UTR / UPI Reference number.';
+      setError(msg);
+      setPaymentAlert({ title: 'Invalid UTR Reference', message: msg, variant: 'error' });
       return;
     }
     setSubmittingUtr(true);
@@ -729,6 +738,15 @@ export function PaymentGatewayPanel({
           {error}
         </div>
       )}
+
+      <AlertPopup
+        open={Boolean(paymentAlert)}
+        variant={paymentAlert?.variant || 'error'}
+        title={paymentAlert?.title || 'Payment Issue'}
+        message={paymentAlert?.message || ''}
+        primaryLabel="Retry Payment"
+        onClose={() => setPaymentAlert(null)}
+      />
     </div>
   );
 }

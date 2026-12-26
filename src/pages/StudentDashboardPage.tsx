@@ -2,6 +2,7 @@ import { ArrowRight, CheckSquare, CreditCard, Monitor, Square } from 'lucide-rea
 import { useCallback, useEffect, useState } from 'react';
 import { MembershipCard } from '../components/MembershipCard';
 import { MockRazorpayModal } from '../components/MockRazorpayModal';
+import { StudentIdCard } from '../components/StudentIdCard';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { formatDateShort, formatDateTime, formatINR } from '../lib/i18n';
@@ -175,6 +176,44 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
           </p>
         </div>
       </div>
+
+      {/* Official Student ID Card Generator Section */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-xl font-bold text-slate-900">
+              My Student ID Card
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Upload your photo and download your official SSR TechHub ID Card with joining date
+              &amp; course details.
+            </p>
+          </div>
+        </div>
+
+        {data.enrollments.length > 0 ? (
+          <StudentIdCard student={data.student} enrollments={data.enrollments} />
+        ) : (
+          <div className="rounded-xl border border-teal-200/80 bg-gradient-to-r from-cyan-50/70 to-emerald-50/70 p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="font-display text-base font-bold text-slate-900">
+                Enroll in any course to unlock your Student ID Card
+              </p>
+              <p className="text-xs text-slate-600">
+                As soon as you join a course, your personalized ID card with photo, joining date,
+                course name, and barcode will generate automatically here.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/#course-catalog')}
+              className="px-4 py-2.5 rounded-lg bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-xs font-bold hover:brightness-105 whitespace-nowrap shrink-0"
+            >
+              Browse Courses →
+            </button>
+          </div>
+        )}
+      </section>
 
       {/* Computer Lab Membership Section */}
       <section className="space-y-4">
