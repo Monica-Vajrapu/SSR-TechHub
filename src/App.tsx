@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { FloatingActions } from './components/FloatingActions';
 import { Navbar } from './components/Navbar';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
@@ -99,6 +100,7 @@ function AppRoutes() {
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 overflow-x-clip">
       <Navbar currentPath={pathname} onNavigate={navigate} />
       <main className="flex-1 min-w-0">{page}</main>
+      <FloatingActions />
     </div>
   );
 }

@@ -11,6 +11,7 @@ import {
   verifyToken,
   type TokenPayload,
 } from './crypto.ts';
+import { generateAdvisorReply, isAiAdvisorConfigured, type AiChatTurn } from './ai.ts';
 import { generateNextMembershipCode, getDb, type SyllabusModule } from './db.ts';
 import { MSG, bi } from './messages.ts';
 import { getModuleQuiz, MODULE_LEVELS, type QuizQuestion } from './moduleQuizzes.ts';
@@ -36,12 +37,25 @@ function safeTimingEqual(a: string, b: string): boolean {
 
 const OFFICIAL_ADMIN_EMAIL = 'ssrtechnologiesofficial@gmail.com';
 const otpRateMap = new Map<string, { count: number; lastSentAt: number; windowStart: number }>();
+const aiRateMap = new Map<string, { count: number; windowStart: number }>();
+
+function stripEnvQuotes(val: string | undefined): string {
+  if (!val) return '';
+  const trimmed = val.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
 
 function getEnvAdminConfig(): { email: string; password: string } | null {
-  const email = process.env.ADMIN_EMAIL?.trim() || '';
-  const password = process.env.ADMIN_PASSWORD?.trim() || '';
-  if (email && password) {
-    return { email, password };
+  const rawEmail = stripEnvQuotes(process.env.ADMIN_EMAIL);
+  const password = stripEnvQuotes(process.env.ADMIN_PASSWORD);
+  if (password) {
+    return { email: rawEmail || OFFICIAL_ADMIN_EMAIL, password };
   }
   return null;
 }
@@ -813,6 +827,122 @@ export function createApp(): express.Express {
   });
 
   // ==========================================
+  // SSR TECHHUB AI COURSE ADVISOR ROUTES
+  // ==========================================
+  app.get('/api/ai/status', (_req, res) => {
+    res.json({
+      configured: isAiAdvisorConfigured(),
+    });
+  });
+
+  app.post('/api/ai/chat', async (req, res) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    const windowMs = 5 * 60 * 1000;
+    const maxRequests = 20;
+    const entry = aiRateMap.get(ip);
+    if (!entry || now - entry.windowStart > windowMs) {
+      aiRateMap.set(ip, { count: 1, windowStart: now });
+    } else {
+      if (entry.count >= maxRequests) {
+        res.status(429).json({
+          error:
+            'Too many messages sent. Please wait a couple of minutes or chat with us directly on WhatsApp.',
+        });
+        return;
+      }
+      entry.count += 1;
+    }
+
+    const rawMessage = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (!rawMessage) {
+      res.status(400).json({ error: 'Please type a question for the AI Course Advisor.' });
+      return;
+    }
+    if (rawMessage.length > 1000) {
+      res.status(400).json({ error: 'Message is too long. Please keep it under 1,000 characters.' });
+      return;
+    }
+
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+    const history: AiChatTurn[] = rawHistory
+      .filter(
+        (t: unknown): t is { role: 'user' | 'assistant'; text: string } =>
+          Boolean(t) &&
+          typeof t === 'object' &&
+          'role' in t &&
+          'text' in t &&
+          ((t as { role: unknown }).role === 'user' || (t as { role: unknown }).role === 'assistant') &&
+          typeof (t as { text: unknown }).text === 'string'
+      )
+      .slice(-8)
+      .map((t: { role: 'user' | 'assistant'; text: string }) => ({
+        role: t.role,
+        text: t.text.trim().slice(0, 1000),
+      }));
+
+    try {
+      const db = getDb();
+      const rows = db
+        .prepare(
+          'SELECT slug, name, description, fee, duration, mode, syllabus_json FROM courses ORDER BY id ASC'
+        )
+        .all() as Array<{
+        slug: string;
+        name: string;
+        description: string;
+        fee: number;
+        duration: string;
+        mode: string;
+        syllabus_json: string;
+      }>;
+
+      const courses = rows.map((row) => {
+        let totalChapters = 6;
+        let totalTopics = 30;
+        try {
+          const parsed = JSON.parse(row.syllabus_json) as SyllabusModule[];
+          if (Array.isArray(parsed)) {
+            totalChapters = parsed.length;
+            totalTopics = parsed.reduce((acc, m) => acc + (Array.isArray(m.topics) ? m.topics.length : 0), 0);
+          }
+        } catch {
+          // keep default counts
+        }
+        return {
+          name: row.name,
+          slug: row.slug,
+          duration: row.duration,
+          mode: row.mode,
+          fee: row.fee,
+          description: row.description,
+          totalChapters,
+          totalTopics,
+        };
+      });
+
+      const result = await generateAdvisorReply({
+        message: rawMessage,
+        history,
+        courses,
+      });
+
+      if (!result.ok) {
+        res.status(result.status ?? 502).json({
+          error: result.error || 'Unable to reach the AI Course Advisor right now.',
+        });
+        return;
+      }
+
+      res.json({ reply: result.reply });
+    } catch {
+      res.status(500).json({
+        error: 'Unable to process your request right now. Please try again shortly.',
+      });
+    }
+  });
+
+  // ==========================================
   // PUBLIC COURSE CATALOG ROUTES
   // ==========================================
   app.get('/api/courses', (req, res) => {
@@ -1358,7 +1488,16 @@ export function createApp(): express.Express {
       | { id: number; name: string; email: string; password_hash: string; role: 'admin' }
       | undefined;
 
-    if (!admin || !verifyPassword(password, admin.password_hash)) {
+    if (!admin) {
+      res.status(409).json({
+        code: 'ADMIN_NOT_INITIALIZED',
+        error:
+          'No saved Admin password was found in this deployment database. Please complete First-Time Admin Setup once, or set ADMIN_EMAIL and ADMIN_PASSWORD in your hosting Environment Variables so it stays saved permanently after every deploy. / ఈ డిప్లాయ్‌మెంట్ డేటాబేస్‌లో సేవ్ చేసిన అడ్మిన్ పాస్‌వర్డ్ కనిపించలేదు. దయచేసి ఒక్కసారి ఫస్ట్-టైం సెటప్ చేయండి లేదా ప్రతి డిప్లాయ్ తర్వాత మళ్ళీ అడగకుండా ఉండటానికి హోస్టింగ్ Environment Variables లో ADMIN_EMAIL మరియు ADMIN_PASSWORD సేవ్ చేయండి.',
+      });
+      return;
+    }
+
+    if (!verifyPassword(password, admin.password_hash)) {
       res.status(401).json({ error: MSG.INVALID_CREDENTIALS });
       return;
     }

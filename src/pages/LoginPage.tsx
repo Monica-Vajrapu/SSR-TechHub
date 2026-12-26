@@ -23,6 +23,33 @@ import { isValidEmail, isValidPhone, normalizePhone, UI_ERRORS } from '../lib/i1
 import type { AuthUser, Membership } from '../types';
 
 const OFFICIAL_ADMIN_EMAIL = 'ssrtechnologiesofficial@gmail.com';
+const ADMIN_INIT_KEY = 'ssr_techhub_admin_initialized_v1';
+const ADMIN_SAVED_EMAIL_KEY = 'ssr_techhub_admin_email_v1';
+
+function hasLocalAdminInitialized(): boolean {
+  try {
+    return window.localStorage.getItem(ADMIN_INIT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markLocalAdminInitialized(email: string): void {
+  try {
+    window.localStorage.setItem(ADMIN_INIT_KEY, '1');
+    window.localStorage.setItem(ADMIN_SAVED_EMAIL_KEY, email.trim().toLowerCase());
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getLocalSavedAdminEmail(): string {
+  try {
+    return window.localStorage.getItem(ADMIN_SAVED_EMAIL_KEY) || OFFICIAL_ADMIN_EMAIL;
+  } catch {
+    return OFFICIAL_ADMIN_EMAIL;
+  }
+}
 
 interface LoginPageProps {
   queryString: string;
@@ -70,13 +97,14 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
   // Admin status & login/setup state (never prefilled password!)
   const [adminStatusLoading, setAdminStatusLoading] = useState(false);
   const [adminSetupRequired, setAdminSetupRequired] = useState(false);
+  const [adminServerNeedsSetup, setAdminServerNeedsSetup] = useState(false);
   const [adminEnvConfigured, setAdminEnvConfigured] = useState(false);
   const [adminSmsConfigured, setAdminSmsConfigured] = useState(false);
   const [officialAdminEmail, setOfficialAdminEmail] = useState(OFFICIAL_ADMIN_EMAIL);
   const [maskedRecoveryPhone, setMaskedRecoveryPhone] = useState<string | null>(null);
 
   const [adminName, setAdminName] = useState('SSR Technologies');
-  const [adminEmail, setAdminEmail] = useState(OFFICIAL_ADMIN_EMAIL);
+  const [adminEmail, setAdminEmail] = useState(() => getLocalSavedAdminEmail());
   const [adminPhone, setAdminPhone] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
@@ -118,17 +146,28 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
     }>('/api/auth/admin-status')
       .then((res) => {
         if (active) {
-          setAdminSetupRequired(res.setupRequired);
+          const serverNeedsSetup = Boolean(res.setupRequired);
+          const alreadyInitLocally = hasLocalAdminInitialized();
+          setAdminServerNeedsSetup(serverNeedsSetup);
+          // Only auto-open first-time setup if the admin has NEVER been set up before.
+          // If already set up earlier (e.g. before a redeploy), keep clean Email & Password login!
+          setAdminSetupRequired(serverNeedsSetup && !alreadyInitLocally);
           setAdminEnvConfigured(res.envConfigured);
           setAdminSmsConfigured(Boolean(res.smsConfigured));
           const lockedEmail = res.officialAdminEmail || OFFICIAL_ADMIN_EMAIL;
           setOfficialAdminEmail(lockedEmail);
           setAdminEmail(lockedEmail);
           setMaskedRecoveryPhone(res.maskedRecoveryPhone ?? null);
+          if (!serverNeedsSetup) {
+            markLocalAdminInitialized(lockedEmail);
+          }
         }
       })
       .catch(() => {
-        if (active) setAdminSetupRequired(false);
+        if (active) {
+          setAdminSetupRequired(false);
+          setAdminServerNeedsSetup(false);
+        }
       })
       .finally(() => {
         if (active) setAdminStatusLoading(false);
@@ -390,7 +429,9 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
           }),
         });
         setSession(res.token, res.user, null, false);
+        markLocalAdminInitialized(officialAdminEmail);
         setAdminSetupRequired(false);
+        setAdminServerNeedsSetup(false);
         if (res.recoveryKey) {
           setRecoveryBackupCard({
             key: res.recoveryKey,
@@ -431,9 +472,14 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
         }),
       });
       setSession(res.token, res.user, null, false);
+      markLocalAdminInitialized(res.user.email || adminEmail);
       onNavigate('/admin');
     } catch (err) {
-      setAdminError(err instanceof Error ? err.message : 'Admin login failed.');
+      const msg = err instanceof Error ? err.message : 'Admin login failed.';
+      setAdminError(msg);
+      if (msg.includes('No saved Admin password was found')) {
+        setAdminServerNeedsSetup(true);
+      }
     } finally {
       setAdminLoading(false);
     }
@@ -1438,13 +1484,21 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                 )}
 
                 {adminSetupRequired ? (
-                  <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-3.5 text-xs text-cyan-900 space-y-1">
-                    <p className="font-semibold">One-Time Administrator Password Setup</p>
+                  <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-3.5 text-xs text-cyan-900 space-y-1.5">
+                    <p className="font-semibold">
+                      First-Time Admin Setup / మొదటిసారి అడ్మిన్ పాస్‌వర్డ్ సెటప్
+                    </p>
                     <p className="leading-relaxed">
                       Create the Admin password for{' '}
                       <span className="font-mono-tabular font-semibold">{officialAdminEmail}</span>{' '}
-                      and register a recovery mobile number. Once created, password setup is locked
-                      permanently and only this account can sign in as Admin.
+                      and register a recovery mobile number. Once set, future logins will only ask
+                      for your Email &amp; Password.
+                    </p>
+                    <p className="text-[11px] text-cyan-800/90 leading-relaxed">
+                      Tip: For Vercel deployments, also save{' '}
+                      <span className="font-mono font-semibold">ADMIN_EMAIL</span> and{' '}
+                      <span className="font-mono font-semibold">ADMIN_PASSWORD</span> in Vercel
+                      Environment Variables so setup never reappears after redeploys.
                     </p>
                   </div>
                 ) : (
@@ -1585,7 +1639,41 @@ export function LoginPage({ queryString, onNavigate }: LoginPageProps) {
                       : 'Sign In as Admin'}
                 </button>
 
-                {!adminSetupRequired && !adminEnvConfigured && (
+                {adminSetupRequired && (
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+                    <span className="text-slate-500">Already set your password?</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminError(null);
+                        setAdminNotice(null);
+                        setAdminSetupRequired(false);
+                      }}
+                      className="font-semibold text-[#008FA3] hover:underline"
+                    >
+                      Sign In with Email &amp; Password
+                    </button>
+                  </div>
+                )}
+
+                {!adminSetupRequired && adminServerNeedsSetup && !adminEnvConfigured && (
+                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-amber-700">New deployment needs setup?</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminError(null);
+                        setAdminNotice(null);
+                        setAdminSetupRequired(true);
+                      }}
+                      className="font-semibold text-[#008FA3] hover:underline"
+                    >
+                      Set Up Admin Password Once
+                    </button>
+                  </div>
+                )}
+
+                {!adminSetupRequired && !adminEnvConfigured && !adminServerNeedsSetup && (
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
                     <span className="text-slate-500">Forgot Admin Password?</span>
                     <button
