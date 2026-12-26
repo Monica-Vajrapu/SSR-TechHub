@@ -1336,6 +1336,21 @@ function initializeSchema(db: DatabaseSync): void {
       submitted_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE(user_id, course_id, module_index)
     );
+
+    CREATE TABLE IF NOT EXISTS student_id_cards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      student_id_code TEXT NOT NULL UNIQUE,
+      full_name TEXT NOT NULL,
+      course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL,
+      course_name TEXT NOT NULL,
+      duration TEXT NOT NULL,
+      joining_date TEXT NOT NULL,
+      mode TEXT NOT NULL CHECK(mode IN ('Online', 'Offline')),
+      student_phone TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
 
   const arcCols = db
@@ -1358,6 +1373,10 @@ function initializeSchema(db: DatabaseSync): void {
   if (!userColNames.has('reset_requested_at')) {
     db.exec('ALTER TABLE users ADD COLUMN reset_requested_at TEXT');
   }
+  if (!userColNames.has('student_id_code')) {
+    db.exec('ALTER TABLE users ADD COLUMN student_id_code TEXT');
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_student_id_code ON users(student_id_code)');
 
   const sprCols = db
     .prepare('PRAGMA table_info(student_password_resets)')
@@ -1426,42 +1445,46 @@ function seedDatabase(db: DatabaseSync): void {
     }
   }
 
+  // Remove legacy duplicate demo students (Arjun Kumar & Priya Reddy) if present
+  db.prepare(
+    "DELETE FROM users WHERE email IN ('arjun.kumar@ssrtech.edu', 'priya.reddy@ssrtech.edu') AND role = 'student'"
+  ).run();
+
   const studentCountRow = db
     .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'student'")
     .get() as { cnt: number };
 
   if (studentCountRow.cnt === 0) {
     const samplePass = process.env.DEMO_STUDENT_PASSWORD?.trim() || 'Student@123';
-    const insertStudent = db.prepare(
-      `INSERT INTO users (name, email, phone, password_hash, role, student_type, created_at)
-       VALUES (?, ?, ?, ?, 'student', ?, datetime('now', ?))`
-    );
+    const fullStack = db.prepare("SELECT id, name, duration, fee FROM courses WHERE slug = 'full-stack-development'").get() as
+      | { id: number; name: string; duration: string; fee: number }
+      | undefined;
+    const webDesign = db.prepare("SELECT id, name, duration, fee FROM courses WHERE slug = 'web-designing'").get() as
+      | { id: number; name: string; duration: string; fee: number }
+      | undefined;
 
-    const arjunResult = insertStudent.run(
-      'Arjun Kumar',
-      'arjun.kumar@ssrtech.edu',
-      '9876543210',
-      hashPassword(samplePass),
-      'online',
-      '-12 days'
-    );
-    const arjunId = Number(arjunResult.lastInsertRowid);
+    const monicaCode = 'SSR-TH-001';
+    const monicaResult = db
+      .prepare(
+        `INSERT INTO users (name, email, phone, password_hash, role, student_type, student_id_code, created_at)
+         VALUES (?, ?, ?, ?, 'student', ?, ?, datetime('now', '-10 days'))`
+      )
+      .run(
+        'Monica Grace',
+        'monica.grace@ssrtech.edu',
+        '9876543210',
+        hashPassword(samplePass),
+        'online',
+        monicaCode
+      );
+    const monicaId = Number(monicaResult.lastInsertRowid);
 
-    const priyaResult = insertStudent.run(
-      'Priya Reddy',
-      'priya.reddy@ssrtech.edu',
-      '9123456780',
-      hashPassword(samplePass),
-      'in_person',
-      '-4 days'
-    );
-    const priyaId = Number(priyaResult.lastInsertRowid);
-
-    const insertMembership = db.prepare(
-      `INSERT INTO memberships (user_id, membership_code, status, total_hours, remaining_hours, issued_at, expires_at)
-       VALUES (?, ?, 'active', 30, ?, datetime('now', '-10 days'), datetime('now', '+355 days'))`
-    );
-    const memRes = insertMembership.run(arjunId, 'SSR-M-000101', 24.5);
+    const memRes = db
+      .prepare(
+        `INSERT INTO memberships (user_id, membership_code, status, total_hours, remaining_hours, issued_at, expires_at)
+         VALUES (?, ?, 'active', 30, ?, datetime('now', '-10 days'), datetime('now', '+355 days'))`
+      )
+      .run(monicaId, 'SSR-M-000101', 24.5);
     const memId = Number(memRes.lastInsertRowid);
 
     db.prepare(
@@ -1477,20 +1500,7 @@ function seedDatabase(db: DatabaseSync): void {
     db.prepare(
       `INSERT INTO payments (user_id, payment_type, reference_id, amount, discount_applied, gateway, gateway_payment_id, status, created_at)
        VALUES (?, 'membership', ?, 500, 0, 'mock_razorpay', 'pay_demo_mem_101', 'paid', datetime('now', '-10 days'))`
-    ).run(arjunId, memId);
-
-    const fullStack = db.prepare("SELECT id, fee FROM courses WHERE slug = 'full-stack-development'").get() as
-      | { id: number; fee: number }
-      | undefined;
-    const reactCourse = db.prepare("SELECT id, fee FROM courses WHERE slug = 'react-js'").get() as
-      | { id: number; fee: number }
-      | undefined;
-    const tallyCourse = db.prepare("SELECT id, fee FROM courses WHERE slug = 'tally'").get() as
-      | { id: number; fee: number }
-      | undefined;
-    const officeCourse = db.prepare("SELECT id, fee FROM courses WHERE slug = 'ms-office'").get() as
-      | { id: number; fee: number }
-      | undefined;
+    ).run(monicaId, memId);
 
     const insertEnrollment = db.prepare(
       `INSERT INTO enrollments (user_id, course_id, original_fee, discount_amount, paid_fee, progress_pct, completed_modules_json, enrolled_at)
@@ -1504,41 +1514,39 @@ function seedDatabase(db: DatabaseSync): void {
     if (fullStack) {
       const discount = Math.round(fullStack.fee * 0.1);
       const paid = fullStack.fee - discount;
-      const enr = insertEnrollment.run(arjunId, fullStack.id, fullStack.fee, discount, paid, 40, JSON.stringify([0, 1]), '-9 days');
-      insertCoursePayment.run(arjunId, Number(enr.lastInsertRowid), paid, discount, 'pay_demo_fs_101', '-9 days');
+      const enr = insertEnrollment.run(monicaId, fullStack.id, fullStack.fee, discount, paid, 33, JSON.stringify([0, 1]), '-9 days');
+      insertCoursePayment.run(monicaId, Number(enr.lastInsertRowid), paid, discount, 'pay_demo_fs_101', '-9 days');
+
+      db.prepare(
+        `INSERT OR IGNORE INTO student_id_cards
+           (user_id, student_id_code, full_name, course_id, course_name, duration, joining_date, mode, student_phone)
+         VALUES (?, ?, ?, ?, ?, ?, date('now', '-9 days'), 'Online', ?)`
+      ).run(monicaId, monicaCode, 'Monica Grace', fullStack.id, fullStack.name, fullStack.duration, '9876543210');
     }
-    if (reactCourse) {
-      const discount = Math.round(reactCourse.fee * 0.1);
-      const paid = reactCourse.fee - discount;
-      const enr = insertEnrollment.run(arjunId, reactCourse.id, reactCourse.fee, discount, paid, 20, JSON.stringify([0]), '-5 days');
-      insertCoursePayment.run(arjunId, Number(enr.lastInsertRowid), paid, discount, 'pay_demo_rj_102', '-5 days');
-    }
-    if (tallyCourse) {
-      const enr = insertEnrollment.run(priyaId, tallyCourse.id, tallyCourse.fee, 0, tallyCourse.fee, 40, JSON.stringify([0, 1]), '-4 days');
-      insertCoursePayment.run(priyaId, Number(enr.lastInsertRowid), tallyCourse.fee, 0, 'pay_demo_tl_201', '-4 days');
-    }
-    if (officeCourse) {
-      const enr = insertEnrollment.run(priyaId, officeCourse.id, officeCourse.fee, 0, officeCourse.fee, 20, JSON.stringify([0]), '-2 days');
-      insertCoursePayment.run(priyaId, Number(enr.lastInsertRowid), officeCourse.fee, 0, 'pay_demo_ms_202', '-2 days');
+    if (webDesign) {
+      const discount = Math.round(webDesign.fee * 0.1);
+      const paid = webDesign.fee - discount;
+      const enr = insertEnrollment.run(monicaId, webDesign.id, webDesign.fee, discount, paid, 17, JSON.stringify([0]), '-5 days');
+      insertCoursePayment.run(monicaId, Number(enr.lastInsertRowid), paid, discount, 'pay_demo_wd_102', '-5 days');
     }
   }
 
-  // Seed realistic single-attempt module quiz scores for demo student Arjun Kumar if empty
+  // Seed realistic single-attempt module quiz scores for demo student Monica Grace if empty
   const attemptCountRow = db
     .prepare('SELECT COUNT(*) AS cnt FROM module_test_attempts')
     .get() as { cnt: number };
   if (attemptCountRow.cnt === 0) {
-    const arjunUser = db
-      .prepare("SELECT id FROM users WHERE email = 'arjun.kumar@ssrtech.edu' AND role = 'student'")
+    const monicaUser = db
+      .prepare("SELECT id FROM users WHERE email = 'monica.grace@ssrtech.edu' AND role = 'student'")
       .get() as { id: number } | undefined;
     const fullStackRow = db
       .prepare("SELECT id FROM courses WHERE slug = 'full-stack-development'")
       .get() as { id: number } | undefined;
-    const reactRow = db
-      .prepare("SELECT id FROM courses WHERE slug = 'react-js'")
+    const webDesignRow = db
+      .prepare("SELECT id FROM courses WHERE slug = 'web-designing'")
       .get() as { id: number } | undefined;
 
-    if (arjunUser) {
+    if (monicaUser) {
       const insertAttempt = db.prepare(
         `INSERT OR IGNORE INTO module_test_attempts
            (user_id, course_id, module_index, score, total_questions, percentage, passed, answers_json, submitted_at)
@@ -1553,22 +1561,126 @@ function seedDatabase(db: DatabaseSync): void {
       if (fullStackRow) {
         const a0 = buildAnswers('full-stack-development', 0, 5);
         const a1 = buildAnswers('full-stack-development', 1, 4);
-        insertAttempt.run(arjunUser.id, fullStackRow.id, 0, 5, a0.length, 100, 1, JSON.stringify(a0), '-8 days');
-        insertAttempt.run(arjunUser.id, fullStackRow.id, 1, 4, a1.length, 80, 1, JSON.stringify(a1), '-6 days');
+        insertAttempt.run(monicaUser.id, fullStackRow.id, 0, 5, a0.length, 100, 1, JSON.stringify(a0), '-8 days');
+        insertAttempt.run(monicaUser.id, fullStackRow.id, 1, 4, a1.length, 80, 1, JSON.stringify(a1), '-6 days');
         db.prepare(
           `UPDATE enrollments SET completed_modules_json = '[0,1]', progress_pct = 33
            WHERE user_id = ? AND course_id = ?`
-        ).run(arjunUser.id, fullStackRow.id);
+        ).run(monicaUser.id, fullStackRow.id);
       }
-      if (reactRow) {
-        const a0 = buildAnswers('react-js', 0, 4);
-        insertAttempt.run(arjunUser.id, reactRow.id, 0, 4, a0.length, 80, 1, JSON.stringify(a0), '-4 days');
+      if (webDesignRow) {
+        const a0 = buildAnswers('web-designing', 0, 4);
+        insertAttempt.run(monicaUser.id, webDesignRow.id, 0, 4, a0.length, 80, 1, JSON.stringify(a0), '-4 days');
         db.prepare(
           `UPDATE enrollments SET completed_modules_json = '[0]', progress_pct = 17
            WHERE user_id = ? AND course_id = ?`
-        ).run(arjunUser.id, reactRow.id);
+        ).run(monicaUser.id, webDesignRow.id);
       }
     }
+  }
+
+  backfillStudentIdCodes(db);
+}
+
+const COURSE_SHORT_CODES: Record<string, string> = {
+  'full-stack-development': 'FS',
+  'web-designing': 'WD',
+  'digital-marketing': 'DM',
+  'computer-basics': 'CB',
+  'ms-office': 'MS',
+  tally: 'TL',
+  'hardware-and-networking': 'HN',
+  'c-programming': 'CP',
+  'cpp-programming': 'CX',
+  python: 'PY',
+  'angular-js': 'AJ',
+  'react-js': 'RJ',
+  canva: 'CV',
+};
+
+export function getCourseShortCode(slugOrName?: string | null): string {
+  const raw = (slugOrName || '').trim().toLowerCase();
+  if (!raw) return 'ST';
+  if (COURSE_SHORT_CODES[raw]) return COURSE_SHORT_CODES[raw];
+  if (raw === 'c') return 'CP';
+  if (raw === 'c++' || raw === 'cpp') return 'CX';
+  const asSlug = raw.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (COURSE_SHORT_CODES[asSlug]) return COURSE_SHORT_CODES[asSlug];
+  const letters = raw.replace(/[^a-z]/g, '').toUpperCase();
+  return (letters.slice(0, 2) || 'ST').padEnd(2, 'X');
+}
+
+export function extractStudentIdSequence(code?: string | null): number {
+  if (!code) return 0;
+  const match = code.trim().match(/(\d+)$/);
+  if (!match) return 0;
+  const num = Number.parseInt(match[1], 10);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+export function formatStudentIdCode(
+  sequenceNum: number,
+  _courseSlugOrName?: string | null,
+  _joiningDate?: string | null
+): string {
+  const seq = String(Math.max(1, Math.floor(sequenceNum))).padStart(3, '0');
+  return `SSR-TH-${seq}`;
+}
+
+export function getNextStudentIdSequence(db: DatabaseSync): number {
+  const userCodes = db
+    .prepare("SELECT student_id_code FROM users WHERE student_id_code IS NOT NULL AND student_id_code != ''")
+    .all() as Array<{ student_id_code: string }>;
+  const cardCodes = db
+    .prepare("SELECT student_id_code FROM student_id_cards WHERE student_id_code IS NOT NULL AND student_id_code != ''")
+    .all() as Array<{ student_id_code: string }>;
+  let maxSeq = 0;
+  for (const row of userCodes) {
+    const seq = extractStudentIdSequence(row.student_id_code);
+    if (seq > maxSeq) maxSeq = seq;
+  }
+  for (const row of cardCodes) {
+    const seq = extractStudentIdSequence(row.student_id_code);
+    if (seq > maxSeq) maxSeq = seq;
+  }
+  return maxSeq + 1;
+}
+
+export function generateNextStudentIdCode(
+  db: DatabaseSync,
+  _courseSlugOrName?: string | null,
+  _joiningDate?: string | null
+): string {
+  const nextSeq = getNextStudentIdSequence(db);
+  return formatStudentIdCode(nextSeq);
+}
+
+function backfillStudentIdCodes(db: DatabaseSync): void {
+  const students = db
+    .prepare(
+      `SELECT id, student_id_code FROM users
+       WHERE role = 'student'
+       ORDER BY id ASC`
+    )
+    .all() as Array<{ id: number; student_id_code: string | null }>;
+  if (students.length === 0) return;
+
+  const updateUserStmt = db.prepare('UPDATE users SET student_id_code = ? WHERE id = ?');
+  const updateCardStmt = db.prepare('UPDATE student_id_cards SET student_id_code = ? WHERE user_id = ?');
+
+  for (const stu of students) {
+    const current = (stu.student_id_code || '').trim();
+    if (/^SSR-TH-\d{3,}$/.test(current)) continue;
+    const seq = extractStudentIdSequence(current) || getNextStudentIdSequence(db);
+    let nextCode = formatStudentIdCode(seq);
+    const conflict = db
+      .prepare('SELECT id FROM users WHERE student_id_code = ? AND id != ?')
+      .get(nextCode, stu.id) as { id: number } | undefined;
+    if (conflict) {
+      nextCode = generateNextStudentIdCode(db);
+    }
+    updateUserStmt.run(nextCode, stu.id);
+    updateCardStmt.run(nextCode, stu.id);
   }
 }
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FloatingActions } from './components/FloatingActions';
+import { IdCardWelcomePopup } from './components/IdCardWelcomePopup';
 import { Navbar } from './components/Navbar';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
@@ -101,6 +102,7 @@ function AppRoutes() {
       <Navbar currentPath={pathname} onNavigate={navigate} />
       <main className="flex-1 min-w-0">{page}</main>
       <FloatingActions />
+      <IdCardWelcomePopup onNavigate={navigate} />
     </div>
   );
 }

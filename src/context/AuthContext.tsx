@@ -7,8 +7,11 @@ interface AuthContextValue {
   membership: Membership | null;
   pendingMembershipOffer: boolean;
   setPendingMembershipOffer: (val: boolean) => void;
+  pendingIdCardPrompt: boolean;
+  setPendingIdCardPrompt: (val: boolean) => void;
   setSession: (token: string, user: AuthUser, membership: Membership | null, showOffer?: boolean) => void;
   updateMembership: (membership: Membership | null) => void;
+  updateCourseProgress: (progressPct: number) => void;
   logout: () => Promise<void>;
   refreshMe: () => Promise<void>;
 }
@@ -19,6 +22,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [membership, setMembership] = useState<Membership | null>(null);
   const [pendingMembershipOffer, setPendingMembershipOffer] = useState(false);
+  const [pendingIdCardPrompt, setPendingIdCardPrompt] = useState(false);
 
   const setSession = useCallback(
     (token: string, nextUser: AuthUser, nextMembership: Membership | null, showOffer = false) => {
@@ -26,12 +30,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(nextUser);
       setMembership(nextMembership);
       setPendingMembershipOffer(showOffer);
+      setPendingIdCardPrompt(nextUser.role === 'student');
     },
     []
   );
 
   const updateMembership = useCallback((nextMembership: Membership | null) => {
     setMembership(nextMembership);
+  }, []);
+
+  const updateCourseProgress = useCallback((progressPct: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(Number(progressPct) || 0)));
+    setUser((prev) => {
+      if (!prev || prev.courseProgressPct === clamped) return prev;
+      return { ...prev, courseProgressPct: clamped };
+    });
   }, []);
 
   const logout = useCallback(async () => {
@@ -44,6 +57,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setMembership(null);
     setPendingMembershipOffer(false);
+    setPendingIdCardPrompt(false);
   }, []);
 
   const refreshMe = useCallback(async () => {
@@ -55,12 +69,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthToken(null);
       setUser(null);
       setMembership(null);
+      setPendingIdCardPrompt(false);
     }
   }, []);
 
+  const userId = user?.id;
+  const userRole = user?.role;
+
   // Student session heartbeat so admin sees live logged-in students accurately
   useEffect(() => {
-    if (!user || user.role !== 'student') return;
+    if (!userId || userRole !== 'student') return;
     const interval = window.setInterval(() => {
       apiRequest('/api/auth/heartbeat', { method: 'POST' }).catch(() => {
         // If session was force-logged-out by admin, clear session locally
@@ -68,10 +86,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
         setMembership(null);
         setPendingMembershipOffer(false);
+        setPendingIdCardPrompt(false);
       });
     }, 30000);
     return () => window.clearInterval(interval);
-  }, [user]);
+  }, [userId, userRole]);
 
   return (
     <AuthContext.Provider
@@ -80,8 +99,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         membership,
         pendingMembershipOffer,
         setPendingMembershipOffer,
+        pendingIdCardPrompt,
+        setPendingIdCardPrompt,
         setSession,
         updateMembership,
+        updateCourseProgress,
         logout,
         refreshMe,
       }}

@@ -12,7 +12,15 @@ import {
   type TokenPayload,
 } from './crypto.ts';
 import { generateAdvisorReply, isAiAdvisorConfigured, type AiChatTurn } from './ai.ts';
-import { generateNextMembershipCode, getDb, type SyllabusModule } from './db.ts';
+import {
+  extractStudentIdSequence,
+  formatStudentIdCode,
+  generateNextMembershipCode,
+  generateNextStudentIdCode,
+  getDb,
+  getNextStudentIdSequence,
+  type SyllabusModule,
+} from './db.ts';
 import { MSG, bi } from './messages.ts';
 import { getModuleQuiz, MODULE_LEVELS, type QuizQuestion } from './moduleQuizzes.ts';
 
@@ -1198,12 +1206,14 @@ export function createApp(): express.Express {
     }
 
     const hash = hashPassword(password);
+    const studentIdCode = generateNextStudentIdCode(db, 'ST');
     db.prepare(
-      `INSERT INTO users (name, email, phone, password_hash, role, student_type)
-       VALUES (?, ?, ?, ?, 'student', 'online')`
-    ).run(name, email, phone, hash);
+      `INSERT INTO users (name, email, phone, password_hash, role, student_type, student_id_code)
+       VALUES (?, ?, ?, ?, 'student', 'online', ?)`
+    ).run(name, email, phone, hash, studentIdCode);
 
     res.status(201).json({
+      studentIdCode,
       message: bi(
         'Account created successfully. Please sign in with your credentials.',
         'ఖాతా విజయవంతంగా సృష్టించబడింది. దయచేసి మీ వివరాలతో లాగిన్ చేయండి.'
@@ -1225,7 +1235,7 @@ export function createApp(): express.Express {
     const normalizedPhone = normalizePhone(identifierRaw);
     const user = db
       .prepare(
-        `SELECT id, name, email, phone, password_hash, role, student_type, created_at
+        `SELECT id, name, email, phone, password_hash, role, student_type, student_id_code, created_at
          FROM users
          WHERE role = 'student' AND (LOWER(email) = LOWER(?) OR phone = ?)`
       )
@@ -1238,6 +1248,7 @@ export function createApp(): express.Express {
           password_hash: string;
           role: 'student';
           student_type: 'online' | 'in_person';
+          student_id_code: string | null;
           created_at: string;
         }
       | undefined;
@@ -1245,6 +1256,12 @@ export function createApp(): express.Express {
     if (!user || !verifyPassword(password, user.password_hash)) {
       res.status(401).json({ error: MSG.INVALID_CREDENTIALS });
       return;
+    }
+
+    let studentIdCode = user.student_id_code;
+    if (!studentIdCode) {
+      studentIdCode = generateNextStudentIdCode(db, 'ST', user.created_at);
+      db.prepare('UPDATE users SET student_id_code = ? WHERE id = ?').run(studentIdCode, user.id);
     }
 
     const sessionId = generateSessionId();
@@ -1276,6 +1293,17 @@ export function createApp(): express.Express {
         }
       | undefined;
 
+    const progressRow = db
+      .prepare('SELECT AVG(progress_pct) AS avgPct FROM enrollments WHERE user_id = ?')
+      .get(user.id) as { avgPct: number | null } | undefined;
+    const courseProgressPct =
+      progressRow?.avgPct !== null && progressRow?.avgPct !== undefined
+        ? Math.round(progressRow.avgPct)
+        : 0;
+    const idCardRow = db
+      .prepare('SELECT id FROM student_id_cards WHERE user_id = ?')
+      .get(user.id) as { id: number } | undefined;
+
     res.json({
       token,
       user: {
@@ -1285,6 +1313,9 @@ export function createApp(): express.Express {
         phone: user.phone,
         role: user.role,
         studentType: user.student_type,
+        studentIdCode,
+        courseProgressPct,
+        hasIdCard: Boolean(idCardRow),
         createdAt: user.created_at,
       },
       hasActiveMembership: Boolean(membership),
@@ -2270,7 +2301,7 @@ export function createApp(): express.Express {
     const db = getDb();
     const user = db
       .prepare(
-        `SELECT id, name, email, phone, role, student_type, created_at
+        `SELECT id, name, email, phone, role, student_type, student_id_code, created_at
          FROM users WHERE id = ?`
       )
       .get(req.auth!.userId) as
@@ -2281,6 +2312,7 @@ export function createApp(): express.Express {
           phone: string | null;
           role: 'student' | 'admin';
           student_type: 'online' | 'in_person';
+          student_id_code: string | null;
           created_at: string;
         }
       | undefined;
@@ -2290,8 +2322,13 @@ export function createApp(): express.Express {
       return;
     }
 
+    let studentIdCode = user.student_id_code;
     let membership = null;
     if (user.role === 'student') {
+      if (!studentIdCode) {
+        studentIdCode = generateNextStudentIdCode(db, 'ST', user.created_at);
+        db.prepare('UPDATE users SET student_id_code = ? WHERE id = ?').run(studentIdCode, user.id);
+      }
       const memRow = db
         .prepare(
           `SELECT id, membership_code, status, total_hours, remaining_hours, issued_at, expires_at
@@ -2321,6 +2358,22 @@ export function createApp(): express.Express {
       }
     }
 
+    let courseProgressPct = 0;
+    let hasIdCard = false;
+    if (user.role === 'student') {
+      const progressRow = db
+        .prepare('SELECT AVG(progress_pct) AS avgPct FROM enrollments WHERE user_id = ?')
+        .get(user.id) as { avgPct: number | null } | undefined;
+      courseProgressPct =
+        progressRow?.avgPct !== null && progressRow?.avgPct !== undefined
+          ? Math.round(progressRow.avgPct)
+          : 0;
+      const idCardRow = db
+        .prepare('SELECT id FROM student_id_cards WHERE user_id = ?')
+        .get(user.id) as { id: number } | undefined;
+      hasIdCard = Boolean(idCardRow);
+    }
+
     res.json({
       user: {
         id: user.id,
@@ -2329,6 +2382,9 @@ export function createApp(): express.Express {
         phone: user.phone,
         role: user.role,
         studentType: user.student_type,
+        studentIdCode,
+        courseProgressPct,
+        hasIdCard,
         createdAt: user.created_at,
       },
       membership,
@@ -2343,15 +2399,22 @@ export function createApp(): express.Express {
     const userId = req.auth!.userId;
 
     const student = db
-      .prepare('SELECT id, name, email, phone, student_type, created_at FROM users WHERE id = ?')
+      .prepare('SELECT id, name, email, phone, student_type, student_id_code, created_at FROM users WHERE id = ?')
       .get(userId) as {
       id: number;
       name: string;
       email: string | null;
       phone: string | null;
       student_type: string;
+      student_id_code: string | null;
       created_at: string;
     };
+
+    let studentIdCode = student.student_id_code;
+    if (!studentIdCode) {
+      studentIdCode = generateNextStudentIdCode(db, 'ST', student.created_at);
+      db.prepare('UPDATE users SET student_id_code = ? WHERE id = ?').run(studentIdCode, student.id);
+    }
 
     const enrollments = db
       .prepare(
@@ -2483,6 +2546,7 @@ export function createApp(): express.Express {
         email: student.email,
         phone: student.phone,
         studentType: student.student_type,
+        studentIdCode,
         createdAt: student.created_at,
       },
       enrollments: enrollments.map((e) => {
@@ -2549,6 +2613,202 @@ export function createApp(): express.Express {
         createdAt: p.created_at,
       })),
     });
+  });
+
+  // ==========================================
+  // STUDENT ID CARD (UNIQUE DB-BACKED ID & BARCODE)
+  // ==========================================
+  app.get('/api/student-id/next-sequence', (_req, res) => {
+    const db = getDb();
+    res.json({ nextSequence: getNextStudentIdSequence(db) });
+  });
+
+  app.get('/api/student/id-card', requireStudent, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const userId = req.auth!.userId;
+
+    const userRow = db
+      .prepare('SELECT id, student_id_code, created_at FROM users WHERE id = ?')
+      .get(userId) as { id: number; student_id_code: string | null; created_at: string } | undefined;
+
+    if (!userRow) {
+      res.status(401).json({ error: MSG.SESSION_EXPIRED });
+      return;
+    }
+
+    let studentIdCode = userRow.student_id_code;
+    if (!studentIdCode) {
+      studentIdCode = generateNextStudentIdCode(db, 'ST', userRow.created_at);
+      db.prepare('UPDATE users SET student_id_code = ? WHERE id = ?').run(studentIdCode, userId);
+    }
+
+    const cardRow = db
+      .prepare(
+        `SELECT student_id_code, full_name, course_id, course_name, duration, joining_date, mode, student_phone, updated_at
+         FROM student_id_cards WHERE user_id = ?`
+      )
+      .get(userId) as
+      | {
+          student_id_code: string;
+          full_name: string;
+          course_id: number | null;
+          course_name: string;
+          duration: string;
+          joining_date: string;
+          mode: 'Online' | 'Offline';
+          student_phone: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    res.json({
+      studentIdCode: cardRow?.student_id_code || studentIdCode,
+      idCard: cardRow
+        ? {
+            studentIdCode: cardRow.student_id_code,
+            name: cardRow.full_name,
+            courseId: cardRow.course_id || 0,
+            courseName: cardRow.course_name,
+            duration: cardRow.duration,
+            joiningDate: cardRow.joining_date,
+            mode: cardRow.mode,
+            studentPhone: cardRow.student_phone,
+            updatedAt: cardRow.updated_at,
+          }
+        : null,
+    });
+  });
+
+  app.post('/api/student/id-card', requireStudent, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const userId = req.auth!.userId;
+
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 80) : '';
+    const courseId = Number(req.body?.courseId);
+    const joiningDate =
+      typeof req.body?.joiningDate === 'string' ? req.body.joiningDate.trim() : '';
+    const mode = req.body?.mode === 'Offline' ? 'Offline' : req.body?.mode === 'Online' ? 'Online' : '';
+    const phoneDigits =
+      typeof req.body?.studentPhone === 'string' ? req.body.studentPhone.replace(/\D/g, '') : '';
+
+    if (name.length < 2) {
+      res.status(400).json({ error: MSG.NAME_REQUIRED });
+      return;
+    }
+    if (!Number.isInteger(courseId) || courseId <= 0) {
+      res.status(400).json({ error: bi('Please select a valid course.', 'దయచేసి సరైన కోర్సును ఎంచుకోండి.') });
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(joiningDate) || Number.isNaN(Date.parse(joiningDate))) {
+      res.status(400).json({
+        error: bi('Please select a valid joining date.', 'దయచేసి సరైన జాయినింగ్ తేదీని ఎంచుకోండి.'),
+      });
+      return;
+    }
+    if (!mode) {
+      res.status(400).json({
+        error: bi('Please choose Online or Offline mode.', 'దయచేసి ఆన్‌లైన్ లేదా ఆఫ్‌లైన్ మోడ్ ఎంచుకోండి.'),
+      });
+      return;
+    }
+    if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+      res.status(400).json({ error: MSG.PHONE_INVALID });
+      return;
+    }
+
+    const course = db
+      .prepare('SELECT id, slug, name, duration FROM courses WHERE id = ?')
+      .get(courseId) as { id: number; slug: string; name: string; duration: string } | undefined;
+
+    if (!course) {
+      res.status(400).json({ error: bi('Selected course was not found.', 'ఎంచుకున్న కోర్సు కనబడలేదు.') });
+      return;
+    }
+
+    const formattedPhone =
+      phoneDigits.length === 10
+        ? phoneDigits
+        : phoneDigits.length === 12 && phoneDigits.startsWith('91')
+          ? `+91 ${phoneDigits.slice(2, 7)} ${phoneDigits.slice(7)}`
+          : `+${phoneDigits}`;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const userRow = db
+        .prepare('SELECT id, student_id_code FROM users WHERE id = ?')
+        .get(userId) as { id: number; student_id_code: string | null } | undefined;
+      if (!userRow) {
+        db.exec('ROLLBACK');
+        res.status(401).json({ error: MSG.SESSION_EXPIRED });
+        return;
+      }
+
+      const existingCard = db
+        .prepare('SELECT student_id_code FROM student_id_cards WHERE user_id = ?')
+        .get(userId) as { student_id_code: string } | undefined;
+
+      let seq =
+        extractStudentIdSequence(existingCard?.student_id_code) ||
+        extractStudentIdSequence(userRow.student_id_code);
+      if (seq <= 0) {
+        seq = getNextStudentIdSequence(db);
+      }
+
+      let finalCode = formatStudentIdCode(seq, course.slug, joiningDate);
+      const conflictUser = db
+        .prepare('SELECT id FROM users WHERE student_id_code = ? AND id != ?')
+        .get(finalCode, userId) as { id: number } | undefined;
+      const conflictCard = db
+        .prepare('SELECT user_id FROM student_id_cards WHERE student_id_code = ? AND user_id != ?')
+        .get(finalCode, userId) as { user_id: number } | undefined;
+
+      if (conflictUser || conflictCard) {
+        seq = getNextStudentIdSequence(db);
+        finalCode = formatStudentIdCode(seq, course.slug, joiningDate);
+      }
+
+      db.prepare('UPDATE users SET student_id_code = ? WHERE id = ?').run(finalCode, userId);
+
+      db.prepare(
+        `INSERT INTO student_id_cards
+           (user_id, student_id_code, full_name, course_id, course_name, duration, joining_date, mode, student_phone, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(user_id) DO UPDATE SET
+           student_id_code = excluded.student_id_code,
+           full_name = excluded.full_name,
+           course_id = excluded.course_id,
+           course_name = excluded.course_name,
+           duration = excluded.duration,
+           joining_date = excluded.joining_date,
+           mode = excluded.mode,
+           student_phone = excluded.student_phone,
+           updated_at = datetime('now')`
+      ).run(userId, finalCode, name, course.id, course.name, course.duration, joiningDate, mode, formattedPhone);
+
+      db.exec('COMMIT');
+
+      res.json({
+        studentIdCode: finalCode,
+        idCard: {
+          studentIdCode: finalCode,
+          name,
+          courseId: course.id,
+          courseName: course.name,
+          duration: course.duration,
+          joiningDate,
+          mode,
+          studentPhone: formattedPhone,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    } catch {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      res.status(500).json({ error: MSG.SERVER_ERROR });
+    }
   });
 
   // ==========================================
@@ -3865,34 +4125,40 @@ export function createApp(): express.Express {
 
     db.exec('BEGIN IMMEDIATE');
     try {
+      const course =
+        initialCourseId > 0
+          ? (db
+              .prepare('SELECT id, slug, fee FROM courses WHERE id = ?')
+              .get(initialCourseId) as { id: number; slug: string; fee: number } | undefined)
+          : undefined;
+
+      const studentIdCode = generateNextStudentIdCode(db, course?.slug || 'ST');
+
       const ins = db
         .prepare(
-          `INSERT INTO users (name, email, phone, password_hash, role, student_type)
-           VALUES (?, ?, ?, ?, 'student', ?)`
+          `INSERT INTO users (name, email, phone, password_hash, role, student_type, student_id_code)
+           VALUES (?, ?, ?, ?, 'student', ?, ?)`
         )
-        .run(name, emailValue, phoneRaw, hashPassword(password), studentType);
+        .run(name, emailValue, phoneRaw, hashPassword(password), studentType, studentIdCode);
       const studentId = Number(ins.lastInsertRowid);
 
-      if (initialCourseId > 0) {
-        const course = db
-          .prepare('SELECT id, fee FROM courses WHERE id = ?')
-          .get(initialCourseId) as { id: number; fee: number } | undefined;
-        if (course) {
-          const enr = db
-            .prepare(
-              `INSERT INTO enrollments (user_id, course_id, original_fee, discount_amount, paid_fee, progress_pct, completed_modules_json)
-               VALUES (?, ?, ?, 0, ?, 0, '[]')`
-            )
-            .run(studentId, course.id, course.fee, course.fee);
-          db.prepare(
-            `INSERT INTO payments (user_id, payment_type, reference_id, amount, discount_applied, gateway, gateway_payment_id, status)
-             VALUES (?, 'course_enrollment', ?, ?, 0, 'admin_manual', ?, 'paid')`
-          ).run(studentId, Number(enr.lastInsertRowid), course.fee, `adm_enr_${Date.now()}`);
-        }
+      if (course) {
+        const enr = db
+          .prepare(
+            `INSERT INTO enrollments (user_id, course_id, original_fee, discount_amount, paid_fee, progress_pct, completed_modules_json)
+             VALUES (?, ?, ?, 0, ?, 0, '[]')`
+          )
+          .run(studentId, course.id, course.fee, course.fee);
+        db.prepare(
+          `INSERT INTO payments (user_id, payment_type, reference_id, amount, discount_applied, gateway, gateway_payment_id, status)
+           VALUES (?, 'course_enrollment', ?, ?, 0, 'admin_manual', ?, 'paid')`
+        ).run(studentId, Number(enr.lastInsertRowid), course.fee, `adm_enr_${Date.now()}`);
       }
 
       db.exec('COMMIT');
-      res.status(201).json({ id: studentId, name, email: emailValue, phone: phoneRaw, studentType });
+      res
+        .status(201)
+        .json({ id: studentId, name, email: emailValue, phone: phoneRaw, studentType, studentIdCode });
     } catch {
       try {
         db.exec('ROLLBACK');

@@ -98,7 +98,22 @@ export interface AuthUser {
   phone: string | null;
   role: 'student' | 'admin';
   studentType?: 'online' | 'in_person';
+  studentIdCode?: string | null;
+  courseProgressPct?: number;
+  hasIdCard?: boolean;
   createdAt?: string;
+}
+
+export interface StudentIdCardRecord {
+  studentIdCode: string;
+  name: string;
+  courseId: number;
+  courseName: string;
+  duration: string;
+  joiningDate: string;
+  mode: 'Online' | 'Offline';
+  studentPhone: string;
+  updatedAt?: string;
 }
 
 export interface Membership {

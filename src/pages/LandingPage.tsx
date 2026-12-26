@@ -5,6 +5,7 @@ import {
   Code2,
   Cpu,
   Eye,
+  IdCard,
   Laptop,
   Monitor,
   Palette,
@@ -19,6 +20,7 @@ import { CourseQuickViewPopup } from '../components/CourseQuickViewPopup';
 import { MembershipCard } from '../components/MembershipCard';
 import { OfferWelcomePopup } from '../components/OfferWelcomePopup';
 import { SocialMediaBar, WhatsAppIcon } from '../components/SocialIcons';
+import { StudentIdCard } from '../components/StudentIdCard';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import {
@@ -985,6 +987,146 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                 <WhatsAppIcon className="h-4 w-4" />
                 <span>WhatsApp About Lab Pass</span>
               </a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 7b. Official Student ID Card Generator Section (Live Preview + Photo Upload) */}
+      <section
+        id="student-id-card"
+        className="scroll-mt-20 bg-white border-b border-teal-100/80 py-14 sm:py-16"
+      >
+        <div className="max-w-7xl mx-auto px-4 sm:px-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+            <div className="lg:col-span-5 space-y-4">
+              <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#008FA3]">
+                <IdCard className="h-4 w-4" />
+                <span>Instant Student ID Card Generator</span>
+              </div>
+              <h2
+                className="font-display text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight"
+                style={{ textWrap: 'balance' }}
+              >
+                Generate your official SSR TechHub Student ID Card with photo
+              </h2>
+              <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+                Sign in to your student account to generate and download your official SSR TechHub
+                Student ID Card featuring your photo, sequential ID (<span className="font-mono-tabular font-semibold text-[#007285]">SSR-TH-001</span>),
+                joining date, course details, mode, duration, and scannable QR code.
+              </p>
+              <ul className="space-y-2 text-sm text-slate-700">
+                <li className="flex items-center gap-2">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#22B59A] shrink-0" />
+                  <span>Upload your passport photo directly from mobile or laptop</span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#22B59A] shrink-0" />
+                  <span>Includes course name, joining date, Student ID, phone &amp; QR code</span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#22B59A] shrink-0" />
+                  <span>Exact CR80 size 300 DPI PNG downloads (Front, Back &amp; Both)</span>
+                </li>
+              </ul>
+
+              <div className="pt-2 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3">
+                {user?.role === 'student' ? (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/student#my-id-card')}
+                    className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-lg bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-sm font-bold hover:brightness-105 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <IdCard className="h-4 w-4" />
+                    <span>Open My Student ID Card</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/login?next=%2Fstudent%23my-id-card')}
+                      className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-lg bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-sm font-bold hover:brightness-105 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <IdCard className="h-4 w-4" />
+                      <span>Sign In to Generate ID Card</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/register')}
+                      className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg border border-teal-300 bg-white text-[#007285] text-sm font-semibold hover:bg-cyan-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <span>Create Student Account</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="lg:col-span-7">
+              <div className="rounded-2xl border border-teal-200/80 bg-gradient-to-br from-cyan-50/50 via-white to-emerald-50/50 p-4 sm:p-6 shadow-xs">
+                {user?.role === 'student' ? (
+                  <>
+                    <StudentIdCard
+                      previewOnly
+                      student={user}
+                      courses={courses}
+                      actionLabel="Open Official ID & Download"
+                      onActionClick={() => onNavigate('/student#my-id-card')}
+                    />
+                    {courses.length === 0 && (
+                      <p className="text-xs text-slate-500 text-center py-6">
+                        Loading live course list for Student ID Card form...
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <div className="max-w-md mx-auto py-8 px-4 text-center space-y-4">
+                    <div className="mx-auto w-[190px] aspect-[638/1011] rounded-2xl border border-slate-200 shadow-md overflow-hidden bg-white flex flex-col justify-between">
+                      <div
+                        style={{
+                          background:
+                            'linear-gradient(180deg, #007285 0%, #008FA3 22%, #22B59A 36%, #68C770 42%, #dcf5e0 52%, #ffffff 60%, #ffffff 100%)',
+                        }}
+                        className="flex-1 flex flex-col items-center pt-5 px-3"
+                      >
+                        <div className="h-1.5 w-8 rounded-full bg-white/95 mb-3" />
+                        <p className="text-[11px] font-extrabold text-white tracking-tight">
+                          SSR TechHub
+                        </p>
+                        <p className="text-[6.5px] font-semibold uppercase tracking-widest text-cyan-100 mb-3">
+                          Student Identity Card
+                        </p>
+                        <div className="w-[78px] h-[94px] rounded-xl border-[3px] border-white bg-slate-100 shadow-sm flex items-center justify-center text-[#007285]">
+                          <IdCard className="h-8 w-8 opacity-75" />
+                        </div>
+                        <div className="mt-3 space-y-1 text-[8px] font-semibold text-slate-600">
+                          <p className="text-slate-900 font-bold">Student ID: SSR-TH-001</p>
+                          <p>Front &amp; Back · CR80 Size</p>
+                          <p className="text-[#007285]">Scannable QR Code</p>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <h3 className="font-display text-lg font-bold text-slate-900">
+                        Sign in to unlock ID Card generation
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-600">
+                        After signing in, a quick popup lets you upload your photo and generate
+                        your official ID card right away.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/login?next=%2Fstudent%23my-id-card')}
+                      className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#0f2933] via-[#007285] to-[#008FA3] text-white text-sm font-bold hover:brightness-105 transition-all cursor-pointer"
+                    >
+                      <span>Sign In Now</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>

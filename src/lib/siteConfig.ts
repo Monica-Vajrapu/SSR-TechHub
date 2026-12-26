@@ -17,6 +17,7 @@ export const SITE_CONFIG = {
   // Official SSR TechHub WhatsApp Business number (country code + number, digits only).
   whatsappNumber: '919398890796',
   whatsappDisplay: '+91 93988 90796',
+  address: 'Beside Union Bank, Desvatrapalem',
   labFee: 500,
   labFreeHours: 30,
   labDiscountPercent: 10,

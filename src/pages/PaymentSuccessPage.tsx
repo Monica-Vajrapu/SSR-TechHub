@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, Clock, Home, LayoutDashboard, Sparkles } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Clock, Home, IdCard, LayoutDashboard, Sparkles } from 'lucide-react';
 import { formatINR } from '../lib/i18n';
 
 interface PaymentSuccessPageProps {
@@ -124,6 +124,17 @@ export function PaymentSuccessPage({ queryString, onNavigate }: PaymentSuccessPa
             >
               <LayoutDashboard className="h-4 w-4" />
               <span>Go to Student Dashboard</span>
+            </button>
+          )}
+
+          {isUnlocked && type === 'course' && (
+            <button
+              type="button"
+              onClick={() => onNavigate('/student#my-id-card')}
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-sm font-semibold hover:brightness-105 transition-all"
+            >
+              <IdCard className="h-4 w-4" />
+              <span>Generate Student ID Card</span>
             </button>
           )}
 

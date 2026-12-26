@@ -1,51 +1,74 @@
 import { ArrowRight, CheckSquare, CreditCard, Monitor, Square } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { MembershipCard } from '../components/MembershipCard';
 import { MockRazorpayModal } from '../components/MockRazorpayModal';
+import { ProfileProgressRing } from '../components/ProfileProgressRing';
 import { StudentIdCard } from '../components/StudentIdCard';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { formatDateShort, formatDateTime, formatINR } from '../lib/i18n';
-import type { PaymentOrderRecord, StudentDashboardData } from '../types';
+import type { Course, PaymentOrderRecord, StudentDashboardData } from '../types';
 
 interface StudentDashboardPageProps {
   onNavigate: (path: string) => void;
 }
 
 export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) {
-  const { user, updateMembership } = useAuth();
+  const { user, updateMembership, updateCourseProgress } = useAuth();
   const [data, setData] = useState<StudentDashboardData | null>(null);
+  const [allCourses, setAllCourses] = useState<Course[]>([]);
   const [orders, setOrders] = useState<PaymentOrderRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showRazorpay, setShowRazorpay] = useState(false);
   const [updatingEnrollmentId, setUpdatingEnrollmentId] = useState<number | null>(null);
+  const hasScrolledToHashRef = useRef(false);
+  const userId = user?.id;
+  const userRole = user?.role;
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
     try {
-      const [res, ordRes] = await Promise.all([
+      const [res, ordRes, coursesRes] = await Promise.all([
         apiRequest<StudentDashboardData>('/api/student/dashboard'),
         apiRequest<{ orders: PaymentOrderRecord[] }>('/api/student/payment-orders'),
+        apiRequest<{ courses: Course[] }>('/api/courses').catch(() => ({ courses: [] })),
       ]);
       setData(res);
       setOrders(ordRes.orders);
+      setAllCourses(coursesRes.courses || []);
       updateMembership(res.membership);
+      const nextAvg =
+        res.enrollments.length > 0
+          ? Math.round(
+              res.enrollments.reduce((sum, e) => sum + e.progressPct, 0) / res.enrollments.length
+            )
+          : 0;
+      updateCourseProgress(nextAvg);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load dashboard.');
     } finally {
       setLoading(false);
     }
-  }, [updateMembership]);
+  }, [updateMembership, updateCourseProgress]);
 
   useEffect(() => {
-    if (!user || user.role !== 'student') {
+    if (!userId || userRole !== 'student') {
       onNavigate('/login');
       return;
     }
     loadDashboard();
-  }, [user, onNavigate, loadDashboard]);
+  }, [userId, userRole, onNavigate, loadDashboard]);
+
+  useEffect(() => {
+    if (!loading && data && !hasScrolledToHashRef.current && window.location.hash === '#my-id-card') {
+      hasScrolledToHashRef.current = true;
+      window.setTimeout(() => {
+        document.getElementById('my-id-card')?.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
+    }
+  }, [loading, data]);
 
   const toggleModule = async (enrollmentId: number, currentCompleted: number[], moduleIdx: number) => {
     if (!data) return;
@@ -65,6 +88,22 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
         body: JSON.stringify({ completedModules: nextCompleted }),
       });
 
+      const nextEnrollments = data.enrollments.map((enr) =>
+        enr.id === enrollmentId
+          ? {
+              ...enr,
+              completedModules: res.completedModules,
+              progressPct: res.progressPct,
+            }
+          : enr
+      );
+      const nextAvg =
+        nextEnrollments.length > 0
+          ? Math.round(
+              nextEnrollments.reduce((sum, e) => sum + e.progressPct, 0) / nextEnrollments.length
+            )
+          : 0;
+
       setData((prev) => {
         if (!prev) return prev;
         return {
@@ -80,6 +119,7 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
           ),
         };
       });
+      updateCourseProgress(nextAvg);
     } finally {
       setUpdatingEnrollmentId(null);
     }
@@ -118,27 +158,51 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
         )
       : 0;
 
+  const studentInitials = (data.student.name || 'ST')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('');
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-10">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-slate-200">
-        <div>
-          <p className="text-xs font-medium text-cyan-700">
-            Student Portal ·{' '}
-            {data.student.studentType === 'in_person' ? 'In-person Student' : 'Online Student'}
-          </p>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 mt-1">
-            Welcome, {data.student.name}
-          </h1>
-          <p className="text-xs text-slate-500 mt-1 font-mono-tabular">
-            {data.student.email || 'No email'} · {data.student.phone || 'No phone'}
-          </p>
+      {/* Header with Circular Profile Course Progress Ring */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
+        <div className="flex items-center gap-4 min-w-0">
+          <div className="flex flex-col items-center shrink-0">
+            <ProfileProgressRing
+              initials={studentInitials}
+              progressPct={avgProgress}
+              size={74}
+              strokeWidth={5}
+              textClassName="text-xl"
+              title={`Overall Course Progress: ${avgProgress}%`}
+            />
+            <span className="mt-1 font-mono-tabular text-[11px] font-bold text-[#007285]">
+              {avgProgress}% done
+            </span>
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-cyan-700">
+              Student Portal ·{' '}
+              {data.student.studentType === 'in_person' ? 'In-person Student' : 'Online Student'}
+              {data.student.studentIdCode ? ` · ${data.student.studentIdCode}` : ''}
+            </p>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 mt-0.5 truncate">
+              Welcome, {data.student.name}
+            </h1>
+            <p className="text-xs text-slate-500 mt-1 font-mono-tabular truncate">
+              {data.student.email || 'No email'} · {data.student.phone || 'No phone'}
+            </p>
+          </div>
         </div>
 
         <button
           type="button"
           onClick={() => onNavigate('/')}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-cyan-700 transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-cyan-700 transition-colors whitespace-nowrap shrink-0"
         >
           <span>Browse Course Catalog</span>
           <ArrowRight className="h-3.5 w-3.5" />
@@ -178,7 +242,7 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
       </div>
 
       {/* Official Student ID Card Generator Section */}
-      <section className="space-y-4">
+      <section id="my-id-card" className="space-y-4 scroll-mt-24">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-xl font-bold text-slate-900">
@@ -191,28 +255,11 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
           </div>
         </div>
 
-        {data.enrollments.length > 0 ? (
-          <StudentIdCard student={data.student} enrollments={data.enrollments} />
-        ) : (
-          <div className="rounded-xl border border-teal-200/80 bg-gradient-to-r from-cyan-50/70 to-emerald-50/70 p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <p className="font-display text-base font-bold text-slate-900">
-                Enroll in any course to unlock your Student ID Card
-              </p>
-              <p className="text-xs text-slate-600">
-                As soon as you join a course, your personalized ID card with photo, joining date,
-                course name, and barcode will generate automatically here.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('/#course-catalog')}
-              className="px-4 py-2.5 rounded-lg bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-xs font-bold hover:brightness-105 whitespace-nowrap shrink-0"
-            >
-              Browse Courses →
-            </button>
-          </div>
-        )}
+        <StudentIdCard
+          student={data.student}
+          enrollments={data.enrollments}
+          courses={allCourses}
+        />
       </section>
 
       {/* Computer Lab Membership Section */}

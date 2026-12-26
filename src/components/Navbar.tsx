@@ -13,13 +13,14 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { BrandLogo } from './BrandLogo';
+import { ProfileProgressRing } from './ProfileProgressRing';
 
 interface NavbarProps {
   currentPath: string;
   onNavigate: (path: string) => void;
 }
 
-type HomeSection = 'home' | 'courses' | 'membership';
+type HomeSection = 'home' | 'courses' | 'membership' | 'idcard';
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -45,6 +46,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
   const [profileOpen, setProfileOpen] = useState(false);
   const profileRef = useRef<HTMLDivElement | null>(null);
   const [activeHomeSection, setActiveHomeSection] = useState<HomeSection>(() => {
+    if (window.location.hash === '#student-id-card') return 'idcard';
     if (window.location.hash === '#computer-lab') return 'membership';
     if (window.location.hash === '#course-catalog') return 'courses';
     return 'home';
@@ -55,7 +57,9 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
     if (currentPath !== '/') return;
 
     const updateFromHash = () => {
-      if (window.location.hash === '#computer-lab') {
+      if (window.location.hash === '#student-id-card') {
+        setActiveHomeSection('idcard');
+      } else if (window.location.hash === '#computer-lab') {
         setActiveHomeSection('membership');
       } else if (window.location.hash === '#course-catalog') {
         setActiveHomeSection('courses');
@@ -66,10 +70,18 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
     updateFromHash();
 
     const handleScroll = () => {
+      const idCardEl = document.getElementById('student-id-card');
       const labEl = document.getElementById('computer-lab');
       const coursesEl = document.getElementById('course-catalog');
       const threshold = window.innerHeight * 0.42;
 
+      if (idCardEl) {
+        const idRect = idCardEl.getBoundingClientRect();
+        if (idRect.top <= threshold && idRect.bottom >= 120) {
+          setActiveHomeSection('idcard');
+          return;
+        }
+      }
       if (labEl) {
         const labRect = labEl.getBoundingClientRect();
         if (labRect.top <= threshold && labRect.bottom >= 120) {
@@ -131,6 +143,8 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
       setActiveHomeSection('courses');
     } else if (path === '/#computer-lab') {
       setActiveHomeSection('membership');
+    } else if (path === '/#student-id-card') {
+      setActiveHomeSection('idcard');
     }
     onNavigate(path);
   };
@@ -181,6 +195,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
     currentPath.startsWith('/courses/') ||
     (currentPath === '/' && activeHomeSection === 'courses');
   const isMembershipActive = currentPath === '/' && activeHomeSection === 'membership';
+  const isIdCardActive = currentPath === '/' && activeHomeSection === 'idcard';
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200">
@@ -216,6 +231,17 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             className={linkClass(isMembershipActive)}
           >
             Membership Card
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              user?.role === 'student'
+                ? go('/student#my-id-card')
+                : scrollToHomeSection('idcard', 'student-id-card')
+            }
+            className={linkClass(isIdCardActive)}
+          >
+            ID Card
           </button>
 
           {!user && (
@@ -292,15 +318,28 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
                 }}
                 className="inline-flex items-center gap-2 pl-1.5 pr-2 sm:pr-2.5 py-1 rounded-full border border-slate-200 bg-white hover:border-[#008FA3] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#008FA3] whitespace-nowrap shrink-0"
               >
-                <span className="h-8 w-8 rounded-full bg-gradient-to-br from-[#68C770] via-[#22B59A] to-[#008FA3] text-white text-xs font-bold flex items-center justify-center shrink-0">
-                  {getInitials(user.name)}
-                </span>
+                {user.role === 'student' ? (
+                  <ProfileProgressRing
+                    initials={getInitials(user.name)}
+                    progressPct={user.courseProgressPct ?? 0}
+                    size={36}
+                    strokeWidth={3}
+                    textClassName="text-[11px]"
+                    title={`Course Progress: ${user.courseProgressPct ?? 0}%`}
+                  />
+                ) : (
+                  <span className="h-8 w-8 rounded-full bg-gradient-to-br from-[#68C770] via-[#22B59A] to-[#008FA3] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                    {getInitials(user.name)}
+                  </span>
+                )}
                 <span className="hidden sm:flex flex-col items-start leading-tight max-w-[140px]">
                   <span className="text-xs font-semibold text-slate-900 truncate w-full text-left">
                     {user.name}
                   </span>
-                  <span className="text-[11px] text-[#008FA3] font-medium">
-                    {user.role === 'admin' ? 'Admin' : 'Student'}
+                  <span className="text-[11px] text-[#008FA3] font-medium tabular-nums">
+                    {user.role === 'admin'
+                      ? 'Admin'
+                      : `Student · ${user.courseProgressPct ?? 0}%`}
                   </span>
                 </span>
                 <ChevronDown
@@ -320,9 +359,20 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
 
                   {/* Profile Header */}
                   <div className="p-4 flex items-center gap-3 bg-cyan-50/40 border-b border-slate-100">
-                    <span className="h-11 w-11 rounded-full bg-gradient-to-br from-[#68C770] via-[#22B59A] to-[#008FA3] text-white text-sm font-bold flex items-center justify-center shrink-0">
-                      {getInitials(user.name)}
-                    </span>
+                    {user.role === 'student' ? (
+                      <ProfileProgressRing
+                        initials={getInitials(user.name)}
+                        progressPct={user.courseProgressPct ?? 0}
+                        size={52}
+                        strokeWidth={3.5}
+                        textClassName="text-sm"
+                        title={`Course Progress: ${user.courseProgressPct ?? 0}%`}
+                      />
+                    ) : (
+                      <span className="h-11 w-11 rounded-full bg-gradient-to-br from-[#68C770] via-[#22B59A] to-[#008FA3] text-white text-sm font-bold flex items-center justify-center shrink-0">
+                        {getInitials(user.name)}
+                      </span>
+                    )}
                     <div className="min-w-0 flex-1">
                       <p className="font-display text-sm font-bold text-slate-900 truncate">
                         {user.name}
@@ -335,6 +385,14 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
                         )}
                         <span>{roleLabel}</span>
                       </p>
+                      {user.role === 'student' && (
+                        <p className="text-[11px] font-semibold text-slate-600 tabular-nums mt-0.5">
+                          Course Progress:{' '}
+                          <span className="text-[#007285] font-bold">
+                            {user.courseProgressPct ?? 0}%
+                          </span>
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -390,6 +448,17 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
                       <LayoutDashboard className="h-4 w-4 shrink-0" />
                       <span>Open {dashboardLabel}</span>
                     </button>
+                    {user.role === 'student' && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => go('/student#my-id-card')}
+                        className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold text-slate-800 hover:bg-cyan-50 hover:text-[#008FA3] transition-colors"
+                      >
+                        <IdCard className="h-4 w-4 shrink-0 text-[#008FA3]" />
+                        <span>My Student ID Card</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       role="menuitem"
@@ -425,13 +494,25 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
         <div className="md:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-1">
           {user && (
             <div className="flex items-center gap-3 px-3 py-2.5 mb-2 rounded-xl bg-cyan-50/60 border border-cyan-100">
-              <span className="h-10 w-10 rounded-full bg-gradient-to-br from-[#68C770] via-[#22B59A] to-[#008FA3] text-white text-xs font-bold flex items-center justify-center shrink-0">
-                {getInitials(user.name)}
-              </span>
+              {user.role === 'student' ? (
+                <ProfileProgressRing
+                  initials={getInitials(user.name)}
+                  progressPct={user.courseProgressPct ?? 0}
+                  size={44}
+                  strokeWidth={3}
+                  textClassName="text-xs"
+                  title={`Course Progress: ${user.courseProgressPct ?? 0}%`}
+                />
+              ) : (
+                <span className="h-10 w-10 rounded-full bg-gradient-to-br from-[#68C770] via-[#22B59A] to-[#008FA3] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                  {getInitials(user.name)}
+                </span>
+              )}
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-bold text-slate-900 truncate">{user.name}</p>
                 <p className="text-xs text-[#008FA3] font-medium truncate">
                   {roleLabel}
+                  {user.role === 'student' ? ` · ${user.courseProgressPct ?? 0}%` : ''}
                   {user.email ? ` · ${user.email}` : user.phone ? ` · ${user.phone}` : ''}
                 </p>
               </div>
@@ -469,6 +550,21 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             }`}
           >
             Membership Card
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              user?.role === 'student'
+                ? go('/student#my-id-card')
+                : scrollToHomeSection('idcard', 'student-id-card')
+            }
+            className={`block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium ${
+              isIdCardActive
+                ? 'text-[#008FA3] bg-cyan-50 underline underline-offset-4'
+                : 'text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Student ID Card
           </button>
           {!user && (
             <>
