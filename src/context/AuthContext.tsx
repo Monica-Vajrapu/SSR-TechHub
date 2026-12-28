@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { ApiError, apiRequest, setAuthToken } from '../lib/api';
+import { ApiError, apiRequest, setAuthToken, setUnauthorizedHandler } from '../lib/api';
 import type { AuthUser, Membership } from '../types';
 
 interface AuthContextValue {
@@ -23,6 +23,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [membership, setMembership] = useState<Membership | null>(null);
   const [pendingMembershipOffer, setPendingMembershipOffer] = useState(false);
   const [pendingIdCardPrompt, setPendingIdCardPrompt] = useState(false);
+
+  const clearClientSession = useCallback(() => {
+    setAuthToken(null);
+    setUser(null);
+    setMembership(null);
+    setPendingMembershipOffer(false);
+    setPendingIdCardPrompt(false);
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(clearClientSession);
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [clearClientSession]);
 
   const setSession = useCallback(
     (token: string, nextUser: AuthUser, nextMembership: Membership | null, showOffer = false) => {
@@ -53,12 +68,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Clear client state regardless of network status
     }
-    setAuthToken(null);
-    setUser(null);
-    setMembership(null);
-    setPendingMembershipOffer(false);
-    setPendingIdCardPrompt(false);
-  }, []);
+    clearClientSession();
+  }, [clearClientSession]);
 
   const refreshMe = useCallback(async () => {
     try {
@@ -67,14 +78,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setMembership(res.membership);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        setAuthToken(null);
-        setUser(null);
-        setMembership(null);
-        setPendingMembershipOffer(false);
-        setPendingIdCardPrompt(false);
+        clearClientSession();
       }
     }
-  }, []);
+  }, [clearClientSession]);
 
   const userId = user?.id;
   const userRole = user?.role;
@@ -84,19 +91,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!userId || userRole !== 'student') return;
     const interval = window.setInterval(() => {
       apiRequest('/api/auth/heartbeat', { method: 'POST' }).catch((err) => {
-        // Only clear session if the server explicitly reports 401 (expired or ended by admin).
-        // Ignore transient network errors or server restarts so students aren't kicked out.
+        // Only clear session if the server explicitly reports 401 (ended or invalidated).
+        // Ignore transient network errors or server hiccups so students aren't kicked out.
         if (err instanceof ApiError && err.status === 401) {
-          setAuthToken(null);
-          setUser(null);
-          setMembership(null);
-          setPendingMembershipOffer(false);
-          setPendingIdCardPrompt(false);
+          clearClientSession();
         }
       });
     }, 30000);
     return () => window.clearInterval(interval);
-  }, [userId, userRole]);
+  }, [userId, userRole, clearClientSession]);
 
   return (
     <AuthContext.Provider

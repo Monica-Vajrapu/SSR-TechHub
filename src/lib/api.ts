@@ -1,4 +1,5 @@
 let inMemoryToken: string | null = null;
+let onUnauthorizedHandler: (() => void) | null = null;
 
 export function setAuthToken(token: string | null): void {
   inMemoryToken = token;
@@ -6,6 +7,10 @@ export function setAuthToken(token: string | null): void {
 
 export function getAuthToken(): string | null {
   return inMemoryToken;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  onUnauthorizedHandler = handler;
 }
 
 export class ApiError extends Error {
@@ -16,6 +21,15 @@ export class ApiError extends Error {
   }
 }
 
+function isCredentialAuthRoute(path: string): boolean {
+  return (
+    path.startsWith('/api/auth/login') ||
+    path.startsWith('/api/auth/admin-login') ||
+    path.startsWith('/api/auth/register') ||
+    path.startsWith('/api/auth/admin-setup')
+  );
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestInit = {}
@@ -24,8 +38,9 @@ export async function apiRequest<T>(
   if (!headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
   }
-  if (inMemoryToken) {
-    headers.set('Authorization', `Bearer ${inMemoryToken}`);
+  const sentToken = inMemoryToken;
+  if (sentToken) {
+    headers.set('Authorization', `Bearer ${sentToken}`);
   }
 
   const res = await fetch(path, {
@@ -35,6 +50,9 @@ export async function apiRequest<T>(
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && sentToken && !isCredentialAuthRoute(path) && sentToken === inMemoryToken) {
+      onUnauthorizedHandler?.();
+    }
     const errMsg =
       typeof data?.error === 'string'
         ? data.error
