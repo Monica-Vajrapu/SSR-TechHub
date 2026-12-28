@@ -569,7 +569,7 @@ export function StudentIdCard({
       { label: 'Phone:', value: form.studentPhone.trim(), mono: true },
     ];
 
-    const startY = oy + 616;
+    const startY = oy + 654;
     const gapY = 54;
 
     centerRows.forEach(({ label, value, mono, accent }, idx) => {
@@ -1118,8 +1118,8 @@ export function StudentIdCard({
                   )}
                 </button>
               </div>
-              {/* Centered, tight-spaced Name / Course / Joining / Student ID / Phone right below photo */}
-              <div className="mt-2.5 px-2.5 text-center space-y-1 text-[10.5px] leading-tight">
+              {/* Centered, tight-spaced Name / Course / Joining / Student ID / Phone slightly lower below photo */}
+              <div className="mt-6 px-2.5 text-center space-y-1 text-[10.5px] leading-tight">
                 <p className="truncate">
                   <span className="font-semibold text-slate-600">Name:</span>{' '}
                   <span className="font-extrabold text-slate-900">{form.name}</span>

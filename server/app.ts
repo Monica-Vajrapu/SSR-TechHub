@@ -15,6 +15,7 @@ import { generateAdvisorReply, isAiAdvisorConfigured, type AiChatTurn } from './
 import {
   extractStudentIdSequence,
   formatStudentIdCode,
+  generateNextCertificateCode,
   generateNextMembershipCode,
   generateNextStudentIdCode,
   getDb,
@@ -795,6 +796,72 @@ function parseAnswersArray(jsonStr: string): number[] {
   }
 }
 
+interface CertificateDbRow {
+  certificate_code: string;
+  course_id: number;
+  student_id_code: string;
+  student_name: string;
+  course_name: string;
+  duration: string;
+  mode: string;
+  score: number;
+  total_questions: number;
+  percentage: number;
+  grade: string;
+  issued_at: string;
+}
+
+function mapCertificateRow(row: CertificateDbRow, courseSlug: string) {
+  return {
+    certificateCode: row.certificate_code,
+    courseId: row.course_id,
+    courseSlug,
+    courseName: row.course_name,
+    studentIdCode: row.student_id_code,
+    studentName: row.student_name,
+    duration: row.duration,
+    mode: row.mode,
+    score: row.score,
+    totalQuestions: row.total_questions,
+    percentage: row.percentage,
+    grade: row.grade,
+    issuedAt: row.issued_at,
+  };
+}
+
+function computeCertificateGrade(percentage: number): string {
+  if (percentage >= 90) return 'A+ (Distinction)';
+  if (percentage >= 80) return 'A (Excellent)';
+  if (percentage >= 70) return 'B+ (First Class)';
+  if (percentage >= 60) return 'B (Pass)';
+  return 'Needs Retake';
+}
+
+interface FinalExamItem extends QuizQuestion {
+  moduleNumber: number;
+  moduleLevel: string;
+}
+
+function buildFinalCourseExam(courseSlug: string, syllabus: SyllabusModule[]): FinalExamItem[] {
+  const items: FinalExamItem[] = [];
+  syllabus.forEach((mod, modIdx) => {
+    const quiz = getModuleQuiz(courseSlug, modIdx);
+    const level = mod.level || MODULE_LEVELS[modIdx] || 'Intermediate';
+    if (quiz.length === 0) return;
+    const picks = quiz.length >= 4 ? [0, 3] : quiz.length >= 2 ? [0, 1] : [0];
+    for (const qIdx of picks) {
+      const q = quiz[qIdx];
+      if (!q) continue;
+      items.push({
+        ...q,
+        moduleNumber: modIdx + 1,
+        moduleLevel: level,
+      });
+    }
+  });
+  return items;
+}
+
 export function createApp(): express.Express {
   const app = express();
   app.set('trust proxy', true);
@@ -1083,6 +1150,8 @@ export function createApp(): express.Express {
       submittedAt: string;
     }> = [];
 
+    let courseCertificate: ReturnType<typeof mapCertificateRow> | null = null;
+
     if (auth?.role === 'student') {
       const enr = db
         .prepare(
@@ -1135,6 +1204,18 @@ export function createApp(): express.Express {
           passed: Boolean(a.passed),
           submittedAt: a.submitted_at,
         }));
+
+        const certRow = db
+          .prepare(
+            `SELECT certificate_code, course_id, student_id_code, student_name, course_name,
+                    duration, mode, score, total_questions, percentage, grade, issued_at
+             FROM course_certificates
+             WHERE user_id = ? AND course_id = ?`
+          )
+          .get(auth.userId, row.id) as unknown as CertificateDbRow | undefined;
+        if (certRow) {
+          courseCertificate = mapCertificateRow(certRow, row.slug);
+        }
       }
     }
 
@@ -1159,6 +1240,7 @@ export function createApp(): express.Express {
         enrolled,
         enrollment: enrollmentData,
         moduleTestAttempts,
+        certificate: courseCertificate,
         viewCount: row.view_count + 1,
         createdAt: row.created_at,
       },
@@ -2539,6 +2621,19 @@ export function createApp(): express.Express {
       attemptsByCourse.set(a.course_id, list);
     }
 
+    const certRows = db
+      .prepare(
+        `SELECT certificate_code, course_id, student_id_code, student_name, course_name,
+                duration, mode, score, total_questions, percentage, grade, issued_at
+         FROM course_certificates
+         WHERE user_id = ?`
+      )
+      .all(userId) as unknown as CertificateDbRow[];
+    const certsByCourse = new Map<number, CertificateDbRow>();
+    for (const cert of certRows) {
+      certsByCourse.set(cert.course_id, cert);
+    }
+
     res.json({
       student: {
         id: student.id,
@@ -2562,6 +2657,7 @@ export function createApp(): express.Express {
                   courseAttempts.length
               )
             : null;
+        const certRow = certsByCourse.get(e.course_id);
         return {
           id: e.id,
           courseId: e.course_id,
@@ -2578,6 +2674,7 @@ export function createApp(): express.Express {
           testsAttempted: courseAttempts.length,
           avgTestScorePct,
           moduleTestAttempts: courseAttempts,
+          certificate: certRow ? mapCertificateRow(certRow, e.slug) : null,
           enrolledAt: e.enrolled_at,
         };
       }),
@@ -3637,6 +3734,282 @@ export function createApp(): express.Express {
         if (msg.includes('UNIQUE') || msg.includes('constraint')) {
           res.status(409).json({ error: MSG.TEST_ALREADY_ATTEMPTED });
           return;
+        }
+        res.status(500).json({ error: MSG.SERVER_ERROR });
+      }
+    }
+  );
+
+  // ==========================================
+  // FINAL COURSE ASSESSMENT & CERTIFICATE (SSR TECHNOLOGIES)
+  // ==========================================
+  app.get(
+    '/api/student/courses/:slug/final-exam',
+    requireStudent,
+    (req: AuthenticatedRequest, res) => {
+      const db = getDb();
+      const userId = req.auth!.userId;
+      const slug = String(req.params.slug || '').trim();
+
+      const course = db
+        .prepare('SELECT id, slug, name, duration, mode, syllabus_json FROM courses WHERE slug = ?')
+        .get(slug) as
+        | { id: number; slug: string; name: string; duration: string; mode: string; syllabus_json: string }
+        | undefined;
+      if (!course) {
+        res.status(404).json({ error: MSG.COURSE_NOT_FOUND });
+        return;
+      }
+
+      const enrollment = db
+        .prepare('SELECT id, completed_modules_json FROM enrollments WHERE user_id = ? AND course_id = ?')
+        .get(userId, course.id) as { id: number; completed_modules_json: string } | undefined;
+      if (!enrollment) {
+        res.status(403).json({ error: MSG.NOT_ENROLLED });
+        return;
+      }
+
+      const syllabus = parseSyllabus(course.syllabus_json);
+      const completedModules = parseCompletedModules(enrollment.completed_modules_json);
+      const completedCount = completedModules.filter((i) => i >= 0 && i < syllabus.length).length;
+      const unlocked = syllabus.length > 0 && completedCount >= syllabus.length;
+
+      const examItems = buildFinalCourseExam(course.slug, syllabus);
+
+      const certRow = db
+        .prepare(
+          `SELECT certificate_code, course_id, student_id_code, student_name, course_name,
+                  duration, mode, score, total_questions, percentage, grade, issued_at
+           FROM course_certificates
+           WHERE user_id = ? AND course_id = ?`
+        )
+        .get(userId, course.id) as unknown as CertificateDbRow | undefined;
+
+      const latestAttemptRow = db
+        .prepare(
+          `SELECT score, total_questions, percentage, passed, answers_json, submitted_at
+           FROM final_exam_attempts
+           WHERE user_id = ? AND course_id = ?
+           ORDER BY passed DESC, id DESC
+           LIMIT 1`
+        )
+        .get(userId, course.id) as
+        | {
+            score: number;
+            total_questions: number;
+            percentage: number;
+            passed: number;
+            answers_json: string;
+            submitted_at: string;
+          }
+        | undefined;
+
+      const latestAttempt = latestAttemptRow
+        ? {
+            score: latestAttemptRow.score,
+            totalQuestions: latestAttemptRow.total_questions,
+            percentage: latestAttemptRow.percentage,
+            passed: Boolean(latestAttemptRow.passed),
+            grade: computeCertificateGrade(latestAttemptRow.percentage),
+            submittedAt: latestAttemptRow.submitted_at,
+            review: buildQuizReview(examItems, parseAnswersArray(latestAttemptRow.answers_json)),
+          }
+        : null;
+
+      res.json({
+        courseSlug: course.slug,
+        courseName: course.name,
+        duration: course.duration,
+        mode: course.mode,
+        totalModules: syllabus.length,
+        completedCount,
+        unlocked,
+        passPct: 60,
+        certificate: certRow ? mapCertificateRow(certRow, course.slug) : null,
+        latestAttempt,
+        // Never leak correctIndex or explanation before passing/certification
+        questions:
+          unlocked && !certRow
+            ? examItems.map((q, idx) => ({
+                index: idx,
+                question: q.question,
+                options: q.options,
+                moduleNumber: q.moduleNumber,
+                moduleLevel: q.moduleLevel,
+              }))
+            : [],
+      });
+    }
+  );
+
+  app.post(
+    '/api/student/courses/:slug/final-exam',
+    requireStudent,
+    (req: AuthenticatedRequest, res) => {
+      const db = getDb();
+      const userId = req.auth!.userId;
+      const slug = String(req.params.slug || '').trim();
+
+      const course = db
+        .prepare('SELECT id, slug, name, duration, mode, syllabus_json FROM courses WHERE slug = ?')
+        .get(slug) as
+        | { id: number; slug: string; name: string; duration: string; mode: string; syllabus_json: string }
+        | undefined;
+      if (!course) {
+        res.status(404).json({ error: MSG.COURSE_NOT_FOUND });
+        return;
+      }
+
+      const enrollment = db
+        .prepare('SELECT id, completed_modules_json FROM enrollments WHERE user_id = ? AND course_id = ?')
+        .get(userId, course.id) as { id: number; completed_modules_json: string } | undefined;
+      if (!enrollment) {
+        res.status(403).json({ error: MSG.NOT_ENROLLED });
+        return;
+      }
+
+      const syllabus = parseSyllabus(course.syllabus_json);
+      const completedModules = parseCompletedModules(enrollment.completed_modules_json);
+      const completedCount = completedModules.filter((i) => i >= 0 && i < syllabus.length).length;
+      if (syllabus.length === 0 || completedCount < syllabus.length) {
+        res.status(403).json({
+          error: 'Complete all course modules (100%) before taking the Final Course Assessment.',
+        });
+        return;
+      }
+
+      const examItems = buildFinalCourseExam(course.slug, syllabus);
+      const rawAnswers: unknown[] = Array.isArray(req.body?.answers) ? req.body.answers : [];
+      if (rawAnswers.length !== examItems.length) {
+        res.status(400).json({ error: MSG.TEST_ANSWERS_INVALID });
+        return;
+      }
+
+      const answers: number[] = [];
+      for (const a of rawAnswers) {
+        const num = Number(a);
+        if (!Number.isInteger(num) || num < 0 || num > 3) {
+          res.status(400).json({ error: MSG.TEST_ANSWERS_INVALID });
+          return;
+        }
+        answers.push(num);
+      }
+
+      let score = 0;
+      examItems.forEach((q, idx) => {
+        if (answers[idx] === q.correctIndex) score += 1;
+      });
+      const totalQuestions = examItems.length;
+      const percentage = Math.round((score / totalQuestions) * 100);
+      const passed = percentage >= 60;
+      const grade = computeCertificateGrade(percentage);
+
+      const userRow = db
+        .prepare('SELECT name, student_id_code, student_type FROM users WHERE id = ?')
+        .get(userId) as
+        | { name: string; student_id_code: string | null; student_type: string }
+        | undefined;
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare(
+          `INSERT INTO final_exam_attempts
+             (user_id, course_id, score, total_questions, percentage, passed, answers_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          userId,
+          course.id,
+          score,
+          totalQuestions,
+          percentage,
+          passed ? 1 : 0,
+          JSON.stringify(answers)
+        );
+
+        let certRow = db
+          .prepare(
+            `SELECT certificate_code, course_id, student_id_code, student_name, course_name,
+                    duration, mode, score, total_questions, percentage, grade, issued_at
+             FROM course_certificates
+             WHERE user_id = ? AND course_id = ?`
+          )
+          .get(userId, course.id) as unknown as CertificateDbRow | undefined;
+
+        if (passed && !certRow) {
+          let studentIdCode = (userRow?.student_id_code || '').trim();
+          if (!studentIdCode) {
+            studentIdCode = generateNextStudentIdCode(db);
+            db.prepare('UPDATE users SET student_id_code = ? WHERE id = ?').run(
+              studentIdCode,
+              userId
+            );
+          }
+          const certCode = generateNextCertificateCode(db);
+          const displayMode =
+            course.mode === 'Both'
+              ? userRow?.student_type === 'in_person'
+                ? 'In-person'
+                : 'Online'
+              : course.mode;
+
+          db.prepare(
+            `INSERT INTO course_certificates
+               (certificate_code, user_id, course_id, student_id_code, student_name, course_name,
+                duration, mode, score, total_questions, percentage, grade)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            certCode,
+            userId,
+            course.id,
+            studentIdCode,
+            userRow?.name || 'Student',
+            course.name,
+            course.duration,
+            displayMode,
+            score,
+            totalQuestions,
+            percentage,
+            grade
+          );
+
+          certRow = db
+            .prepare(
+              `SELECT certificate_code, course_id, student_id_code, student_name, course_name,
+                      duration, mode, score, total_questions, percentage, grade, issued_at
+               FROM course_certificates
+               WHERE user_id = ? AND course_id = ?`
+            )
+            .get(userId, course.id) as unknown as CertificateDbRow | undefined;
+        }
+
+        const insertedAttempt = db
+          .prepare(
+            `SELECT submitted_at FROM final_exam_attempts
+             WHERE user_id = ? AND course_id = ?
+             ORDER BY id DESC LIMIT 1`
+          )
+          .get(userId, course.id) as { submitted_at: string } | undefined;
+
+        db.exec('COMMIT');
+
+        res.status(201).json({
+          passed,
+          attempt: {
+            score,
+            totalQuestions,
+            percentage,
+            passed,
+            grade,
+            submittedAt: insertedAttempt?.submitted_at || new Date().toISOString(),
+            review: buildQuizReview(examItems, answers),
+          },
+          certificate: certRow ? mapCertificateRow(certRow, course.slug) : null,
+        });
+      } catch {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
         }
         res.status(500).json({ error: MSG.SERVER_ERROR });
       }

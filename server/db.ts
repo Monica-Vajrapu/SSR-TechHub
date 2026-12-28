@@ -1351,6 +1351,36 @@ function initializeSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS final_exam_attempts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+      score INTEGER NOT NULL,
+      total_questions INTEGER NOT NULL,
+      percentage INTEGER NOT NULL,
+      passed INTEGER NOT NULL DEFAULT 0,
+      answers_json TEXT NOT NULL,
+      submitted_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS course_certificates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      certificate_code TEXT NOT NULL UNIQUE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+      student_id_code TEXT NOT NULL,
+      student_name TEXT NOT NULL,
+      course_name TEXT NOT NULL,
+      duration TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      score INTEGER NOT NULL,
+      total_questions INTEGER NOT NULL,
+      percentage INTEGER NOT NULL,
+      grade TEXT NOT NULL,
+      issued_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, course_id)
+    );
   `);
 
   const arcCols = db
@@ -1688,4 +1718,18 @@ export function generateNextMembershipCode(db: DatabaseSync): string {
   const row = db.prepare('SELECT COALESCE(MAX(id), 0) AS maxId FROM memberships').get() as { maxId: number };
   const nextSeq = 101 + row.maxId;
   return `SSR-M-${String(nextSeq).padStart(6, '0')}`;
+}
+
+export function generateNextCertificateCode(db: DatabaseSync): string {
+  const rows = db
+    .prepare("SELECT certificate_code FROM course_certificates WHERE certificate_code IS NOT NULL AND certificate_code != ''")
+    .all() as Array<{ certificate_code: string }>;
+  let maxSeq = 0;
+  for (const row of rows) {
+    const match = row.certificate_code.trim().match(/(\d+)$/);
+    if (!match) continue;
+    const seq = Number.parseInt(match[1], 10);
+    if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+  }
+  return `SSR-CERT-${String(maxSeq + 1).padStart(3, '0')}`;
 }

@@ -61,6 +61,51 @@ export interface ModuleTestDetailResponse {
   questions: ModuleTestQuestion[];
 }
 
+export interface CourseCertificate {
+  certificateCode: string;
+  courseId: number;
+  courseSlug: string;
+  courseName: string;
+  studentIdCode: string;
+  studentName: string;
+  duration: string;
+  mode: string;
+  score: number;
+  totalQuestions: number;
+  percentage: number;
+  grade: string;
+  issuedAt: string;
+}
+
+export interface FinalExamQuestion extends ModuleTestQuestion {
+  moduleNumber: number;
+  moduleLevel: ModuleLevel;
+}
+
+export interface FinalExamAttemptDetail {
+  score: number;
+  totalQuestions: number;
+  percentage: number;
+  passed: boolean;
+  grade: string;
+  submittedAt: string;
+  review: ModuleTestReviewItem[];
+}
+
+export interface FinalExamDetailResponse {
+  courseSlug: string;
+  courseName: string;
+  duration: string;
+  mode: string;
+  totalModules: number;
+  completedCount: number;
+  unlocked: boolean;
+  passPct: number;
+  certificate: CourseCertificate | null;
+  latestAttempt: FinalExamAttemptDetail | null;
+  questions: FinalExamQuestion[];
+}
+
 export interface CourseEnrollmentSummary {
   id: number;
   originalFee: number;
@@ -86,6 +131,7 @@ export interface Course {
   enrolled?: boolean;
   enrollment?: CourseEnrollmentSummary | null;
   moduleTestAttempts?: ModuleTestAttemptSummary[];
+  certificate?: CourseCertificate | null;
   viewCount: number;
   enrollmentCount?: number;
   createdAt?: string;
@@ -142,6 +188,7 @@ export interface Enrollment {
   testsAttempted?: number;
   avgTestScorePct?: number | null;
   moduleTestAttempts?: ModuleTestAttemptSummary[];
+  certificate?: CourseCertificate | null;
   enrolledAt: string;
 }
 

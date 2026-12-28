@@ -5,17 +5,20 @@ import {
   CheckSquare,
   ClipboardCheck,
   Clock,
+  Download,
   Lock,
   Monitor,
   Square,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { CoursePaywallPopup } from '../components/CoursePaywallPopup';
+import { FinalCourseExamModal } from '../components/FinalCourseExamModal';
 import { ModuleTestModal } from '../components/ModuleTestModal';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
+import { downloadCertificatePdf } from '../lib/certificatePdf';
 import { formatDateShort, formatINR, LEVEL_BADGE_CLASSES } from '../lib/i18n';
-import type { Course, ModuleTestAttemptSummary } from '../types';
+import type { Course, CourseCertificate, ModuleTestAttemptSummary } from '../types';
 
 interface CourseDetailPageProps {
   slug: string;
@@ -33,6 +36,8 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
     index: number;
     title: string;
   } | null>(null);
+  const [showFinalExam, setShowFinalExam] = useState(false);
+  const [downloadingCert, setDownloadingCert] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -453,6 +458,127 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
         </div>
       </section>
 
+      {/* Final Course Assessment & Verified Certificate (SSR Technologies) */}
+      {user?.role === 'student' && enrollment && (
+        <section className="rounded-2xl border-2 border-teal-200/80 bg-gradient-to-br from-cyan-50/70 via-white to-emerald-50/70 p-6 sm:p-7">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
+            <div className="flex items-start gap-4">
+              <div
+                className={`h-12 w-12 rounded-xl flex items-center justify-center shrink-0 ${
+                  course.certificate
+                    ? 'bg-gradient-to-br from-[#007285] to-[#22B59A] text-white shadow-sm'
+                    : completedCount >= totalModules && totalModules > 0
+                      ? 'bg-[#007285]/15 text-[#007285]'
+                      : 'bg-slate-200 text-slate-500'
+                }`}
+              >
+                {course.certificate || (completedCount >= totalModules && totalModules > 0) ? (
+                  <Award className="h-6 w-6" />
+                ) : (
+                  <Lock className="h-5 w-5" />
+                )}
+              </div>
+              <div className="space-y-1">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#007285]">
+                  SSR Technologies · Final Course Assessment &amp; Certificate
+                </p>
+                {course.certificate ? (
+                  <>
+                    <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900">
+                      Certificate Issued ({course.certificate.certificateCode})
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-600">
+                      Score:{' '}
+                      <strong className="font-mono-tabular text-slate-900">
+                        {course.certificate.score}/{course.certificate.totalQuestions} (
+                        {course.certificate.percentage}%)
+                      </strong>{' '}
+                      · Grade:{' '}
+                      <strong className="text-emerald-700">{course.certificate.grade}</strong> ·
+                      Issued {formatDateShort(course.certificate.issuedAt)}
+                    </p>
+                  </>
+                ) : completedCount >= totalModules && totalModules > 0 ? (
+                  <>
+                    <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900">
+                      Course Complete! Take the Final Test &amp; Get Certified
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-600">
+                      All {totalModules} modules completed. Pass the 12-question comprehensive exam
+                      (60%+) to unlock your downloadable PDF certificate from SSR Technologies.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900">
+                      Final Course Test &amp; Verified Certificate
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-600">
+                      Complete all {totalModules} modules ({completedCount}/{totalModules} done) to
+                      unlock the total-course assessment and earn your PDF certificate from SSR
+                      Technologies.
+                    </p>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {course.certificate ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={downloadingCert}
+                    onClick={async () => {
+                      if (!course.certificate) return;
+                      setDownloadingCert(true);
+                      try {
+                        await downloadCertificatePdf(course.certificate);
+                      } finally {
+                        setDownloadingCert(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-xs sm:text-sm font-bold hover:brightness-105 disabled:opacity-60 transition-all cursor-pointer"
+                  >
+                    <Download className="h-4 w-4" />
+                    <span>{downloadingCert ? 'Generating PDF...' : 'Download Certificate PDF'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowFinalExam(true)}
+                    className="px-4 py-2.5 rounded-xl border border-teal-300 bg-white text-[#007285] text-xs sm:text-sm font-semibold hover:bg-cyan-50 transition-colors cursor-pointer"
+                  >
+                    View &amp; Review
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowFinalExam(true)}
+                  className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                    completedCount >= totalModules && totalModules > 0
+                      ? 'bg-gradient-to-r from-[#007285] to-[#22B59A] text-white hover:brightness-105 shadow-sm'
+                      : 'border border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {completedCount >= totalModules && totalModules > 0 ? (
+                    <>
+                      <Award className="h-4 w-4" />
+                      <span>Start Final Course Test</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-4 w-4" />
+                      <span>Locked ({completedCount}/{totalModules} Modules)</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
       {activeTestModule && (
         <ModuleTestModal
           courseSlug={course.slug}
@@ -486,6 +612,17 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
                   : prev.enrollment,
               };
             });
+          }}
+        />
+      )}
+
+      {showFinalExam && (
+        <FinalCourseExamModal
+          courseSlug={course.slug}
+          courseName={course.name}
+          onClose={() => setShowFinalExam(false)}
+          onCertified={(certificate: CourseCertificate) => {
+            setCourse((prev) => (prev ? { ...prev, certificate } : prev));
           }}
         />
       )}

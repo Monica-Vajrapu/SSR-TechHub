@@ -1,13 +1,15 @@
-import { ArrowRight, CheckSquare, CreditCard, Monitor, Square } from 'lucide-react';
+import { Award, ArrowRight, CheckSquare, CreditCard, Download, Lock, Monitor, Square } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { FinalCourseExamModal } from '../components/FinalCourseExamModal';
 import { MembershipCard } from '../components/MembershipCard';
 import { MockRazorpayModal } from '../components/MockRazorpayModal';
 import { ProfileProgressRing } from '../components/ProfileProgressRing';
 import { StudentIdCard } from '../components/StudentIdCard';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
+import { downloadCertificatePdf } from '../lib/certificatePdf';
 import { formatDateShort, formatDateTime, formatINR } from '../lib/i18n';
-import type { Course, PaymentOrderRecord, StudentDashboardData } from '../types';
+import type { Course, CourseCertificate, PaymentOrderRecord, StudentDashboardData } from '../types';
 
 interface StudentDashboardPageProps {
   onNavigate: (path: string) => void;
@@ -22,6 +24,12 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
   const [error, setError] = useState<string | null>(null);
   const [showRazorpay, setShowRazorpay] = useState(false);
   const [updatingEnrollmentId, setUpdatingEnrollmentId] = useState<number | null>(null);
+  const [activeFinalExam, setActiveFinalExam] = useState<{
+    courseId: number;
+    courseSlug: string;
+    courseName: string;
+  } | null>(null);
+  const [downloadingCertCode, setDownloadingCertCode] = useState<string | null>(null);
   const hasScrolledToHashRef = useRef(false);
   const userId = user?.id;
   const userRole = user?.role;
@@ -535,6 +543,90 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
                     })}
                   </div>
                 </div>
+
+                {/* Final Course Assessment & SSR Technologies Certificate Action Bar */}
+                <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+                  {enr.certificate ? (
+                    <>
+                      <div className="flex items-center gap-2 text-xs min-w-0">
+                        <Award className="h-4 w-4 text-emerald-600 shrink-0" />
+                        <span className="font-semibold text-slate-900 truncate">
+                          Certified ·{' '}
+                          <span className="font-mono-tabular text-[#007285]">
+                            {enr.certificate.certificateCode}
+                          </span>{' '}
+                          ({enr.certificate.grade})
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={downloadingCertCode === enr.certificate.certificateCode}
+                          onClick={async () => {
+                            if (!enr.certificate) return;
+                            setDownloadingCertCode(enr.certificate.certificateCode);
+                            try {
+                              await downloadCertificatePdf(enr.certificate);
+                            } finally {
+                              setDownloadingCertCode(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-xs font-bold hover:brightness-105 disabled:opacity-60 transition-all cursor-pointer"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>
+                            {downloadingCertCode === enr.certificate.certificateCode
+                              ? 'Generating...'
+                              : 'Certificate PDF'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setActiveFinalExam({
+                              courseId: enr.courseId,
+                              courseSlug: enr.courseSlug,
+                              courseName: enr.courseName,
+                            })
+                          }
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+                        >
+                          View
+                        </button>
+                      </div>
+                    </>
+                  ) : enr.completedModules.length >= enr.syllabus.length &&
+                    enr.syllabus.length > 0 ? (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                        <Award className="h-4 w-4 shrink-0" />
+                        <span>100% Complete — Ready for Final Exam!</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setActiveFinalExam({
+                            courseId: enr.courseId,
+                            courseSlug: enr.courseSlug,
+                            courseName: enr.courseName,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-xs font-bold hover:brightness-105 transition-all cursor-pointer shrink-0"
+                      >
+                        <Award className="h-3.5 w-3.5" />
+                        <span>Take Final Test &amp; Get Certified</span>
+                      </button>
+                    </>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                      <Lock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                      <span>
+                        Complete all {enr.syllabus.length} modules to unlock Final Test &amp; SSR
+                        Technologies Certificate PDF
+                      </span>
+                    </span>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -654,6 +746,25 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
           onSuccess={() => {
             setShowRazorpay(false);
             loadDashboard();
+          }}
+        />
+      )}
+
+      {activeFinalExam && (
+        <FinalCourseExamModal
+          courseSlug={activeFinalExam.courseSlug}
+          courseName={activeFinalExam.courseName}
+          onClose={() => setActiveFinalExam(null)}
+          onCertified={(certificate: CourseCertificate) => {
+            setData((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                enrollments: prev.enrollments.map((enr) =>
+                  enr.courseId === activeFinalExam.courseId ? { ...enr, certificate } : enr
+                ),
+              };
+            });
           }}
         />
       )}
