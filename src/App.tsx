@@ -4,6 +4,7 @@ import { IdCardWelcomePopup } from './components/IdCardWelcomePopup';
 import { Navbar } from './components/Navbar';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
+import { CertificatesIssuedPage } from './pages/CertificatesIssuedPage';
 import { CourseDetailPage } from './pages/CourseDetailPage';
 import { CoursePaymentPage } from './pages/CoursePaymentPage';
 import { LandingPage } from './pages/LandingPage';
@@ -73,6 +74,8 @@ function AppRoutes() {
     }
   } else if (pathname === '/payment-success') {
     page = <PaymentSuccessPage queryString={search} onNavigate={navigate} />;
+  } else if (pathname === '/certificates') {
+    page = <CertificatesIssuedPage onNavigate={navigate} />;
   } else if (pathname === '/register') {
     page = <RegisterPage onNavigate={navigate} />;
   } else if (pathname === '/login') {

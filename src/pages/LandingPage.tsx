@@ -440,7 +440,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                     key={`carousel-${course.id}`}
                     type="button"
                     onClick={() => setQuickViewCourse(course)}
-                    className="group shrink-0 inline-flex items-center gap-2.5 px-6 py-3 rounded-xl bg-white border border-teal-200/90 text-slate-800 hover:text-white hover:bg-gradient-to-r hover:from-[#007285] hover:via-[#008FA3] hover:to-[#22B59A] hover:border-transparent shadow-xs hover:shadow-md hover:shadow-teal-900/15 transition-all whitespace-nowrap cursor-pointer"
+                    className="group shrink-0 inline-flex items-center gap-2.5 px-6 py-3 rounded-xl bg-white border border-teal-200/90 text-slate-800 hover:text-white hover:bg-gradient-to-r hover:from-[#007285] hover:via-[#008FA3] hover:to-[#22B59A] hover:border-transparent shadow-xs hover:shadow-lg hover:shadow-teal-900/15 hover:scale-105 transition-all duration-300 ease-out whitespace-nowrap cursor-pointer"
                   >
                     <span className="h-2 w-2 rounded-full bg-[#22B59A] group-hover:bg-[#a8f5b8] shrink-0 transition-colors" />
                     <span className="font-display text-base sm:text-lg font-bold tracking-tight">
@@ -488,12 +488,12 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                   ? jumpToLab()
                   : jumpToCatalog({ category: goal.category, mode: 'All', query: '' })
               }
-              className="group relative rounded-xl overflow-hidden text-left bg-[#003b46] aspect-[16/10] border border-teal-200/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#008FA3] shadow-sm hover:shadow-lg hover:shadow-teal-900/10 transition-all"
+              className="group relative rounded-xl overflow-hidden text-left bg-[#003b46] aspect-[16/10] border border-teal-200/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#008FA3] shadow-sm hover:shadow-xl hover:shadow-teal-900/18 hover:scale-[1.03] hover:z-10 transition-all duration-300 ease-out cursor-pointer"
             >
               <img
                 src={goal.image}
                 alt={goal.title}
-                className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                className="absolute inset-0 w-full h-full object-cover group-hover:scale-110 transition-transform duration-500 ease-out"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#003640]/95 via-[#005f6e]/35 to-transparent" />
               <div className="relative h-full p-5 flex flex-col justify-end text-white">
@@ -651,20 +651,20 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                 return (
                   <article
                     key={course.id}
-                    className="group rounded-2xl border border-teal-200/80 bg-white overflow-hidden flex flex-col justify-between hover:border-[#008FA3] hover:shadow-lg hover:shadow-teal-900/10 transition-all"
+                    className="group relative rounded-2xl border border-teal-200/80 bg-white overflow-hidden flex flex-col justify-between hover:border-[#008FA3] hover:shadow-2xl hover:shadow-teal-900/18 hover:scale-[1.04] hover:-translate-y-1 hover:z-10 transition-all duration-300 ease-out will-change-transform"
                   >
                     <div>
                       <button
                         type="button"
                         onClick={() => setQuickViewCourse(course)}
-                        className="relative block w-full aspect-[4/3] bg-[#003b46] overflow-hidden text-left"
+                        className="relative block w-full aspect-[4/3] bg-[#003b46] overflow-hidden text-left cursor-pointer"
                         aria-label={`Quick preview ${course.name}`}
                       >
                         <img
                           src={coverImg}
                           alt={course.name}
                           loading="lazy"
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500 ease-out"
                         />
                         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#003640]/80 via-transparent to-transparent" />
                         <div className="absolute bottom-2.5 left-3.5 right-3.5 flex items-center justify-between text-[11px] font-semibold text-white">

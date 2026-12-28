@@ -25,6 +25,7 @@ interface FinalCourseExamModalProps {
   courseName: string;
   onClose: () => void;
   onCertified: (certificate: CourseCertificate) => void;
+  onViewAllCertificates?: () => void;
 }
 
 export function FinalCourseExamModal({
@@ -32,6 +33,7 @@ export function FinalCourseExamModal({
   courseName,
   onClose,
   onCertified,
+  onViewAllCertificates,
 }: FinalCourseExamModalProps) {
   const [data, setData] = useState<FinalExamDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -256,23 +258,34 @@ export function FinalCourseExamModal({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={downloadingPdf}
-                  onClick={() => handleDownloadPdf(certificate)}
-                  className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-sm font-bold hover:brightness-105 disabled:opacity-60 transition-all shadow-sm cursor-pointer"
-                >
-                  {downloadingPdf ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Download className="h-4 w-4" />
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={downloadingPdf}
+                    onClick={() => handleDownloadPdf(certificate)}
+                    className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-sm font-bold hover:brightness-105 disabled:opacity-60 transition-all shadow-sm cursor-pointer"
+                  >
+                    {downloadingPdf ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Download className="h-4 w-4" />
+                    )}
+                    <span>
+                      {downloadingPdf
+                        ? 'Generating PDF Certificate...'
+                        : 'Download Certificate PDF (SSR Technologies)'}
+                    </span>
+                  </button>
+                  {onViewAllCertificates && (
+                    <button
+                      type="button"
+                      onClick={onViewAllCertificates}
+                      className="px-5 py-3 rounded-xl border border-teal-300 bg-white text-[#007285] text-sm font-semibold hover:bg-cyan-50 transition-colors cursor-pointer"
+                    >
+                      View on Certificates Issued
+                    </button>
                   )}
-                  <span>
-                    {downloadingPdf
-                      ? 'Generating PDF Certificate...'
-                      : 'Download Certificate PDF (SSR Technologies)'}
-                  </span>
-                </button>
+                </div>
               </div>
 
               {/* Assessment Review */}

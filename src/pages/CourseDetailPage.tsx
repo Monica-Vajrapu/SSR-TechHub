@@ -624,6 +624,10 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
           onCertified={(certificate: CourseCertificate) => {
             setCourse((prev) => (prev ? { ...prev, certificate } : prev));
           }}
+          onViewAllCertificates={() => {
+            setShowFinalExam(false);
+            onNavigate('/certificates');
+          }}
         />
       )}
     </div>

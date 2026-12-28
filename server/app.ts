@@ -4016,6 +4016,53 @@ export function createApp(): express.Express {
     }
   );
 
+  // Public non-PII registry of issued course completion certificates (never exposes email/phone)
+  app.get('/api/certificates', (_req, res) => {
+    const db = getDb();
+    const rows = db
+      .prepare(
+        `SELECT cc.certificate_code, cc.course_id, cc.student_id_code, cc.student_name,
+                cc.course_name, cc.duration, cc.mode, cc.score, cc.total_questions,
+                cc.percentage, cc.grade, cc.issued_at,
+                COALESCE(c.slug, '') AS course_slug
+         FROM course_certificates cc
+         LEFT JOIN courses c ON c.id = cc.course_id
+         ORDER BY cc.issued_at DESC, cc.id DESC`
+      )
+      .all() as unknown as Array<CertificateDbRow & { course_slug: string }>;
+
+    const certificates = rows.map((row) => mapCertificateRow(row, row.course_slug));
+    const uniqueCourses = new Set(certificates.map((c) => c.courseId)).size;
+
+    res.json({
+      certificates,
+      totalIssued: certificates.length,
+      coursesCertifiedCount: uniqueCourses,
+    });
+  });
+
+  // Authenticated student's own issued certificates
+  app.get('/api/student/certificates', requireStudent, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const userId = req.auth!.userId;
+    const rows = db
+      .prepare(
+        `SELECT cc.certificate_code, cc.course_id, cc.student_id_code, cc.student_name,
+                cc.course_name, cc.duration, cc.mode, cc.score, cc.total_questions,
+                cc.percentage, cc.grade, cc.issued_at,
+                COALESCE(c.slug, '') AS course_slug
+         FROM course_certificates cc
+         LEFT JOIN courses c ON c.id = cc.course_id
+         WHERE cc.user_id = ?
+         ORDER BY cc.issued_at DESC, cc.id DESC`
+      )
+      .all(userId) as unknown as Array<CertificateDbRow & { course_slug: string }>;
+
+    res.json({
+      certificates: rows.map((row) => mapCertificateRow(row, row.course_slug)),
+    });
+  });
+
   // ==========================================
   // ADMIN ROUTES (STRICT ROLE GUARD)
   // ==========================================

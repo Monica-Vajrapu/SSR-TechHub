@@ -42,15 +42,15 @@ export function CourseQuickViewPopup({
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-2xl max-h-[90dvh] rounded-2xl bg-white border border-teal-200 shadow-2xl overflow-hidden flex flex-col popup-enter"
+        className="relative w-full max-w-2xl max-h-[90dvh] rounded-2xl bg-white border border-teal-200 shadow-2xl overflow-hidden flex flex-col course-zoom-in"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Image Banner */}
-        <div className="relative h-48 sm:h-56 w-full shrink-0 bg-slate-900 overflow-hidden">
+        <div className="group relative h-48 sm:h-56 w-full shrink-0 bg-slate-900 overflow-hidden">
           <img
             src={coverImg}
             alt={course.name}
-            className="w-full h-full object-cover"
+            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-[#003b46]/95 via-[#007285]/35 to-transparent" />
           <button

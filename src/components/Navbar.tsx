@@ -1,4 +1,5 @@
 import {
+  Award,
   ChevronDown,
   IdCard,
   LayoutDashboard,
@@ -210,7 +211,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
         </button>
 
         {/* Zone 2: Concise single-line navigation links */}
-        <nav className="hidden md:flex items-center gap-7">
+        <nav className="hidden md:flex items-center gap-5 lg:gap-7">
           <button
             type="button"
             onClick={() => go('/')}
@@ -242,6 +243,13 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             className={linkClass(isIdCardActive)}
           >
             ID Card
+          </button>
+          <button
+            type="button"
+            onClick={() => go('/certificates')}
+            className={linkClass(currentPath === '/certificates')}
+          >
+            Certificates
           </button>
 
           {!user && (
@@ -462,6 +470,15 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
                     <button
                       type="button"
                       role="menuitem"
+                      onClick={() => go('/certificates')}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold text-slate-800 hover:bg-cyan-50 hover:text-[#008FA3] transition-colors"
+                    >
+                      <Award className="h-4 w-4 shrink-0 text-[#22B59A]" />
+                      <span>Certificates Issued</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
                       onClick={handlePrimaryAction}
                       className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold text-red-700 hover:bg-red-50 transition-colors"
                     >
@@ -565,6 +582,17 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             }`}
           >
             Student ID Card
+          </button>
+          <button
+            type="button"
+            onClick={() => go('/certificates')}
+            className={`block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium ${
+              currentPath === '/certificates'
+                ? 'text-[#008FA3] bg-cyan-50 underline underline-offset-4'
+                : 'text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Certificates Issued
           </button>
           {!user && (
             <>

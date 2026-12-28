@@ -207,14 +207,24 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('/')}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-cyan-700 transition-colors whitespace-nowrap shrink-0"
-        >
-          <span>Browse Course Catalog</span>
-          <ArrowRight className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => onNavigate('/certificates')}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-teal-200 bg-cyan-50/70 text-[#007285] text-xs font-semibold hover:bg-cyan-100 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Award className="h-3.5 w-3.5" />
+            <span>Certificates Issued</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('/')}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-cyan-700 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <span>Browse Course Catalog</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* 4 Summary Metrics */}
@@ -765,6 +775,10 @@ export function StudentDashboardPage({ onNavigate }: StudentDashboardPageProps) 
                 ),
               };
             });
+          }}
+          onViewAllCertificates={() => {
+            setActiveFinalExam(null);
+            onNavigate('/certificates');
           }}
         />
       )}
