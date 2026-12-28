@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiRequest, setAuthToken } from '../lib/api';
+import { ApiError, apiRequest, setAuthToken } from '../lib/api';
 import type { AuthUser, Membership } from '../types';
 
 interface AuthContextValue {
@@ -65,11 +65,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const res = await apiRequest<{ user: AuthUser; membership: Membership | null }>('/api/auth/me');
       setUser(res.user);
       setMembership(res.membership);
-    } catch {
-      setAuthToken(null);
-      setUser(null);
-      setMembership(null);
-      setPendingIdCardPrompt(false);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthToken(null);
+        setUser(null);
+        setMembership(null);
+        setPendingMembershipOffer(false);
+        setPendingIdCardPrompt(false);
+      }
     }
   }, []);
 
@@ -80,13 +83,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!userId || userRole !== 'student') return;
     const interval = window.setInterval(() => {
-      apiRequest('/api/auth/heartbeat', { method: 'POST' }).catch(() => {
-        // If session was force-logged-out by admin, clear session locally
-        setAuthToken(null);
-        setUser(null);
-        setMembership(null);
-        setPendingMembershipOffer(false);
-        setPendingIdCardPrompt(false);
+      apiRequest('/api/auth/heartbeat', { method: 'POST' }).catch((err) => {
+        // Only clear session if the server explicitly reports 401 (expired or ended by admin).
+        // Ignore transient network errors or server restarts so students aren't kicked out.
+        if (err instanceof ApiError && err.status === 401) {
+          setAuthToken(null);
+          setUser(null);
+          setMembership(null);
+          setPendingMembershipOffer(false);
+          setPendingIdCardPrompt(false);
+        }
       });
     }, 30000);
     return () => window.clearInterval(interval);

@@ -702,7 +702,7 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
     const session = db
       .prepare('SELECT is_active FROM student_sessions WHERE token_id = ? AND user_id = ?')
       .get(payload.sessionId, payload.userId) as { is_active: number } | undefined;
-    if (!session || session.is_active !== 1) {
+    if (session && session.is_active !== 1) {
       res.status(401).json({ error: MSG.SESSION_EXPIRED });
       return;
     }
@@ -751,7 +751,7 @@ function resolveOptionalAuth(req: Request): TokenPayload | null {
     const session = db
       .prepare('SELECT is_active FROM student_sessions WHERE token_id = ? AND user_id = ?')
       .get(payload.sessionId, payload.userId) as { is_active: number } | undefined;
-    if (!session || session.is_active !== 1) {
+    if (session && session.is_active !== 1) {
       return null;
     }
   }
@@ -2359,10 +2359,12 @@ export function createApp(): express.Express {
     const db = getDb();
     if (req.auth?.role === 'student' && req.auth.sessionId) {
       db.prepare(
-        `UPDATE student_sessions
+        `INSERT INTO student_sessions (user_id, token_id, user_agent, ip_address, is_active, logged_out_at)
+         VALUES (?, ?, '', '', 0, datetime('now'))
+         ON CONFLICT(token_id) DO UPDATE
          SET is_active = 0, logged_out_at = datetime('now')
-         WHERE token_id = ? AND user_id = ?`
-      ).run(req.auth.sessionId, req.auth.userId);
+         WHERE student_sessions.user_id = excluded.user_id`
+      ).run(req.auth.userId, req.auth.sessionId);
     }
     res.json({ ok: true });
   });
@@ -2370,11 +2372,21 @@ export function createApp(): express.Express {
   app.post('/api/auth/heartbeat', requireStudent, (req: AuthenticatedRequest, res) => {
     const db = getDb();
     if (req.auth?.sessionId) {
-      db.prepare(
-        `UPDATE student_sessions
-         SET last_heartbeat_at = datetime('now')
-         WHERE token_id = ? AND user_id = ? AND is_active = 1`
-      ).run(req.auth.sessionId, req.auth.userId);
+      const updated = db
+        .prepare(
+          `UPDATE student_sessions
+           SET last_heartbeat_at = datetime('now')
+           WHERE token_id = ? AND user_id = ? AND is_active = 1`
+        )
+        .run(req.auth.sessionId, req.auth.userId);
+      if (updated.changes === 0) {
+        const userAgent = String(req.headers['user-agent'] || '').slice(0, 200);
+        const ipAddress = String(req.ip || req.socket.remoteAddress || '').slice(0, 64);
+        db.prepare(
+          `INSERT OR IGNORE INTO student_sessions (user_id, token_id, user_agent, ip_address, is_active)
+           VALUES (?, ?, ?, ?, 1)`
+        ).run(req.auth.userId, req.auth.sessionId, userAgent, ipAddress);
+      }
     }
     res.json({ ok: true });
   });

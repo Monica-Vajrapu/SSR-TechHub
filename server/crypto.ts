@@ -32,13 +32,21 @@ export interface TokenPayload {
   userId: number;
   role: 'student' | 'admin';
   sessionId?: string;
-  exp: number;
+  iat?: number;
+  exp?: number | null;
 }
 
-export function signToken(payload: Omit<TokenPayload, 'exp'>, ttlSeconds = 60 * 60 * 24): string {
+export function signToken(
+  payload: Omit<TokenPayload, 'exp' | 'iat'>,
+  ttlSeconds: number | null = null
+): string {
+  const nowSec = Math.floor(Date.now() / 1000);
   const fullPayload: TokenPayload = {
     ...payload,
-    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+    iat: nowSec,
+    ...(typeof ttlSeconds === 'number' && Number.isFinite(ttlSeconds) && ttlSeconds > 0
+      ? { exp: nowSec + Math.floor(ttlSeconds) }
+      : {}),
   };
   const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
   const sig = crypto
@@ -67,11 +75,13 @@ export function verifyToken(token: string): TokenPayload | null {
 
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as TokenPayload;
-    if (!parsed || typeof parsed.userId !== 'number' || typeof parsed.exp !== 'number') {
+    if (!parsed || typeof parsed.userId !== 'number') {
       return null;
     }
-    if (parsed.exp < Math.floor(Date.now() / 1000)) {
-      return null;
+    if (parsed.exp !== undefined && parsed.exp !== null) {
+      if (typeof parsed.exp !== 'number' || parsed.exp < Math.floor(Date.now() / 1000)) {
+        return null;
+      }
     }
     if (parsed.role !== 'student' && parsed.role !== 'admin') {
       return null;

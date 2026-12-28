@@ -40,8 +40,8 @@ export const MSG = {
     'కొనసాగడానికి దయచేసి లాగిన్ చేయండి.'
   ),
   SESSION_EXPIRED: bi(
-    'Your session has expired or was ended. Please sign in again.',
-    'మీ సెషన్ గడువు ముగిసింది. దయచేసి మళ్ళీ లాగిన్ చేయండి.'
+    'Your session was ended. Please sign in again.',
+    'మీ సెషన్ ముగించబడింది. దయచేసి మళ్ళీ లాగిన్ చేయండి.'
   ),
   FORBIDDEN_ADMIN: bi(
     'Access denied. Administrator privileges are required.',
