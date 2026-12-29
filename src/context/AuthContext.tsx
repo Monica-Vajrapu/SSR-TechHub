@@ -1,5 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { ApiError, apiRequest, setAuthToken, setUnauthorizedHandler } from '../lib/api';
+import { auth, logOutFirebase, signInWithGoogle } from '../lib/firebase';
 import type { AuthUser, Membership } from '../types';
 
 interface AuthContextValue {
@@ -10,6 +12,7 @@ interface AuthContextValue {
   pendingIdCardPrompt: boolean;
   setPendingIdCardPrompt: (val: boolean) => void;
   setSession: (token: string, user: AuthUser, membership: Membership | null, showOffer?: boolean) => void;
+  signInWithGoogleAccount: () => Promise<AuthUser>;
   updateMembership: (membership: Membership | null) => void;
   updateCourseProgress: (progressPct: number) => void;
   logout: () => Promise<void>;
@@ -39,6 +42,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [clearClientSession]);
 
+  // Restore persistent Google (Firebase Auth) sessions automatically across refreshes and restarts
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!active || !fbUser) return;
+      try {
+        const idToken = await fbUser.getIdToken();
+        const res = await apiRequest<{
+          user: AuthUser;
+          hasActiveMembership: boolean;
+          membership: Membership | null;
+        }>('/api/auth/firebase-session', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!active) return;
+        setAuthToken(null);
+        setUser(res.user);
+        setMembership(res.membership);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401 && active) {
+          clearClientSession();
+        }
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [clearClientSession]);
+
   const setSession = useCallback(
     (token: string, nextUser: AuthUser, nextMembership: Membership | null, showOffer = false) => {
       setAuthToken(token);
@@ -49,6 +83,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     },
     []
   );
+
+  const signInWithGoogleAccount = useCallback(async (): Promise<AuthUser> => {
+    const cred = await signInWithGoogle();
+    const idToken = await cred.user.getIdToken();
+    const res = await apiRequest<{
+      user: AuthUser;
+      hasActiveMembership: boolean;
+      membership: Membership | null;
+    }>('/api/auth/firebase-session', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    setAuthToken(null);
+    setUser(res.user);
+    setMembership(res.membership);
+    setPendingMembershipOffer(false);
+    setPendingIdCardPrompt(res.user.role === 'student' && !res.user.hasIdCard);
+    return res.user;
+  }, []);
 
   const updateMembership = useCallback((nextMembership: Membership | null) => {
     setMembership(nextMembership);
@@ -67,6 +120,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
       // Clear client state regardless of network status
+    }
+    if (auth.currentUser) {
+      try {
+        await logOutFirebase();
+      } catch {
+        // Ignore Firebase sign-out errors
+      }
     }
     clearClientSession();
   }, [clearClientSession]);
@@ -91,8 +151,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!userId || userRole !== 'student') return;
     const interval = window.setInterval(() => {
       apiRequest('/api/auth/heartbeat', { method: 'POST' }).catch((err) => {
-        // Only clear session if the server explicitly reports 401 (ended or invalidated).
-        // Ignore transient network errors or server hiccups so students aren't kicked out.
         if (err instanceof ApiError && err.status === 401) {
           clearClientSession();
         }
@@ -111,6 +169,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         pendingIdCardPrompt,
         setPendingIdCardPrompt,
         setSession,
+        signInWithGoogleAccount,
         updateMembership,
         updateCourseProgress,
         logout,

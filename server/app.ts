@@ -24,6 +24,15 @@ import {
 } from './db.ts';
 import { MSG, bi } from './messages.ts';
 import { getModuleQuiz, MODULE_LEVELS, type QuizQuestion } from './moduleQuizzes.ts';
+import { adminAuth } from '../src/lib/firebase-admin.ts';
+import { requireFirebaseAuth, type AuthRequest } from '../src/middleware/auth.ts';
+import { isCloudSqlConfigured } from '../src/db/index.ts';
+import {
+  getCloudSqlUserByIdentifier,
+  getOrCreateFirebaseUser,
+  syncStudentAccountToCloudSql,
+  updateCloudSqlStudentPassword,
+} from '../src/db/users.ts';
 
 interface AuthenticatedRequest extends Request {
   auth?: TokenPayload;
@@ -676,40 +685,107 @@ function parseCompletedModules(raw: string): number[] {
   }
 }
 
+function ensureLocalUserForFirebase(
+  db: DatabaseSync,
+  decoded: { uid: string; email?: string; name?: string }
+): { id: number; role: 'student' | 'admin'; studentIdCode: string | null } {
+  const email = (decoded.email || '').trim().toLowerCase();
+  if (email) {
+    const existing = db
+      .prepare('SELECT id, role, student_id_code FROM users WHERE LOWER(email) = LOWER(?)')
+      .get(email) as { id: number; role: 'student' | 'admin'; student_id_code: string | null } | undefined;
+    if (existing) {
+      let studentIdCode = existing.student_id_code;
+      if (existing.role === 'student' && !studentIdCode) {
+        studentIdCode = generateNextStudentIdCode(db, 'ST');
+        db.prepare('UPDATE users SET student_id_code = ? WHERE id = ?').run(studentIdCode, existing.id);
+      }
+      return { id: existing.id, role: existing.role, studentIdCode };
+    }
+  }
+
+  const fallbackEmail = email || `${decoded.uid}@firebase.local`;
+  const byFallback = db
+    .prepare('SELECT id, role, student_id_code FROM users WHERE LOWER(email) = LOWER(?)')
+    .get(fallbackEmail) as { id: number; role: 'student' | 'admin'; student_id_code: string | null } | undefined;
+  if (byFallback) {
+    return { id: byFallback.id, role: byFallback.role, studentIdCode: byFallback.student_id_code };
+  }
+
+  const displayName = (decoded.name?.trim() || fallbackEmail.split('@')[0] || 'Student').slice(0, 80);
+  const role: 'student' | 'admin' =
+    email === OFFICIAL_ADMIN_EMAIL ? 'admin' : 'student';
+  const studentIdCode = role === 'student' ? generateNextStudentIdCode(db, 'ST') : null;
+  const randomPasswordHash = hashPassword(crypto.randomUUID());
+
+  const result = db
+    .prepare(
+      `INSERT INTO users (name, email, phone, password_hash, role, student_type, student_id_code)
+       VALUES (?, ?, NULL, ?, ?, 'online', ?)`
+    )
+    .run(displayName, fallbackEmail, randomPasswordHash, role, studentIdCode);
+
+  return { id: Number(result.lastInsertRowid), role, studentIdCode };
+}
+
+async function resolveBearerTokenAsync(token: string): Promise<TokenPayload | null> {
+  const hmacPayload = verifyToken(token);
+  const db = getDb();
+
+  if (hmacPayload) {
+    const user = db
+      .prepare('SELECT id, role FROM users WHERE id = ?')
+      .get(hmacPayload.userId) as { id: number; role: string } | undefined;
+    if (!user || user.role !== hmacPayload.role) {
+      return null;
+    }
+    if (hmacPayload.role === 'student' && hmacPayload.sessionId) {
+      const session = db
+        .prepare('SELECT is_active FROM student_sessions WHERE token_id = ? AND user_id = ?')
+        .get(hmacPayload.sessionId, hmacPayload.userId) as { is_active: number } | undefined;
+      if (session && session.is_active !== 1) {
+        return null;
+      }
+    }
+    return hmacPayload;
+  }
+
+  // Fallback: cryptographically verify Firebase ID tokens (3-segment JWT)
+  if (token.split('.').length === 3) {
+    try {
+      const decoded = await adminAuth.verifyIdToken(token);
+      const localUser = ensureLocalUserForFirebase(db, decoded);
+      return {
+        userId: localUser.id,
+        role: localUser.role,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const token = getBearerToken(req);
   if (!token) {
     res.status(401).json({ error: MSG.UNAUTHORIZED });
     return;
   }
-  const payload = verifyToken(token);
-  if (!payload) {
-    res.status(401).json({ error: MSG.SESSION_EXPIRED });
-    return;
-  }
 
-  const db = getDb();
-  const user = db
-    .prepare('SELECT id, role FROM users WHERE id = ?')
-    .get(payload.userId) as { id: number; role: string } | undefined;
-
-  if (!user || user.role !== payload.role) {
-    res.status(401).json({ error: MSG.SESSION_EXPIRED });
-    return;
-  }
-
-  if (payload.role === 'student' && payload.sessionId) {
-    const session = db
-      .prepare('SELECT is_active FROM student_sessions WHERE token_id = ? AND user_id = ?')
-      .get(payload.sessionId, payload.userId) as { is_active: number } | undefined;
-    if (session && session.is_active !== 1) {
+  resolveBearerTokenAsync(token)
+    .then((payload) => {
+      if (!payload) {
+        res.status(401).json({ error: MSG.SESSION_EXPIRED });
+        return;
+      }
+      req.auth = payload;
+      next();
+    })
+    .catch(() => {
       res.status(401).json({ error: MSG.SESSION_EXPIRED });
-      return;
-    }
-  }
-
-  req.auth = payload;
-  next();
+    });
 }
 
 function requireStudent(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
@@ -732,31 +808,10 @@ function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFuncti
   });
 }
 
-function resolveOptionalAuth(req: Request): TokenPayload | null {
+async function resolveOptionalAuth(req: Request): Promise<TokenPayload | null> {
   const token = getBearerToken(req);
   if (!token) return null;
-  const payload = verifyToken(token);
-  if (!payload) return null;
-
-  const db = getDb();
-  const user = db
-    .prepare('SELECT id, role FROM users WHERE id = ?')
-    .get(payload.userId) as { id: number; role: string } | undefined;
-
-  if (!user || user.role !== payload.role) {
-    return null;
-  }
-
-  if (payload.role === 'student' && payload.sessionId) {
-    const session = db
-      .prepare('SELECT is_active FROM student_sessions WHERE token_id = ? AND user_id = ?')
-      .get(payload.sessionId, payload.userId) as { is_active: number } | undefined;
-    if (session && session.is_active !== 1) {
-      return null;
-    }
-  }
-
-  return payload;
+  return resolveBearerTokenAsync(token);
 }
 
 function summarizeSyllabus(syllabus: SyllabusModule[]) {
@@ -1020,9 +1075,9 @@ export function createApp(): express.Express {
   // ==========================================
   // PUBLIC COURSE CATALOG ROUTES
   // ==========================================
-  app.get('/api/courses', (req, res) => {
+  app.get('/api/courses', async (req, res) => {
     const db = getDb();
-    const auth = resolveOptionalAuth(req);
+    const auth = await resolveOptionalAuth(req);
     const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
     const mode = typeof req.query.mode === 'string' ? req.query.mode.trim() : '';
 
@@ -1096,9 +1151,9 @@ export function createApp(): express.Express {
     });
   });
 
-  app.get('/api/courses/:slug', (req, res) => {
+  app.get('/api/courses/:slug', async (req, res) => {
     const db = getDb();
-    const auth = resolveOptionalAuth(req);
+    const auth = await resolveOptionalAuth(req);
     const slug = String(req.params.slug || '').trim();
     const row = db
       .prepare(
@@ -1250,7 +1305,7 @@ export function createApp(): express.Express {
   // ==========================================
   // AUTHENTICATION ROUTES
   // ==========================================
-  app.post('/api/auth/register', (req, res) => {
+  app.post('/api/auth/register', async (req, res) => {
     const db = getDb();
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
@@ -1287,23 +1342,194 @@ export function createApp(): express.Express {
       return;
     }
 
+    if (isCloudSqlConfigured()) {
+      try {
+        const existingCloud = await getCloudSqlUserByIdentifier(email, phone);
+        if (existingCloud) {
+          res.status(409).json({ error: MSG.DUPLICATE_ACCOUNT });
+          return;
+        }
+      } catch (err) {
+        console.error('Cloud SQL duplicate check warning during registration:', err);
+      }
+    }
+
     const hash = hashPassword(password);
     const studentIdCode = generateNextStudentIdCode(db, 'ST');
+    const insertRes = db
+      .prepare(
+        `INSERT INTO users (name, email, phone, password_hash, role, student_type, student_id_code)
+         VALUES (?, ?, ?, ?, 'student', 'online', ?)`
+      )
+      .run(name, email, phone, hash, studentIdCode);
+    const newUserId = Number(insertRes.lastInsertRowid);
+
+    if (isCloudSqlConfigured()) {
+      try {
+        await syncStudentAccountToCloudSql({
+          name,
+          email,
+          phone,
+          passwordHash: hash,
+          role: 'student',
+          studentType: 'online',
+          studentIdCode,
+        });
+      } catch (err) {
+        console.error('Cloud SQL student registration sync warning:', err);
+      }
+    }
+
+    const sessionId = generateSessionId();
+    const userAgent = String(req.headers['user-agent'] || '').slice(0, 200);
+    const ipAddress = String(req.ip || req.socket.remoteAddress || '').slice(0, 64);
+
     db.prepare(
-      `INSERT INTO users (name, email, phone, password_hash, role, student_type, student_id_code)
-       VALUES (?, ?, ?, ?, 'student', 'online', ?)`
-    ).run(name, email, phone, hash, studentIdCode);
+      `INSERT INTO student_sessions (user_id, token_id, user_agent, ip_address, is_active)
+       VALUES (?, ?, ?, ?, 1)`
+    ).run(newUserId, sessionId, userAgent, ipAddress);
+
+    const token = signToken({ userId: newUserId, role: 'student', sessionId });
+
+    const createdUserRow = db
+      .prepare('SELECT created_at FROM users WHERE id = ?')
+      .get(newUserId) as { created_at: string } | undefined;
 
     res.status(201).json({
       studentIdCode,
+      token,
+      user: {
+        id: newUserId,
+        name,
+        email,
+        phone,
+        role: 'student',
+        studentType: 'online',
+        studentIdCode,
+        courseProgressPct: 0,
+        hasIdCard: false,
+        createdAt: createdUserRow?.created_at || new Date().toISOString(),
+      },
+      hasActiveMembership: false,
+      membership: null,
       message: bi(
-        'Account created successfully. Please sign in with your credentials.',
-        'ఖాతా విజయవంతంగా సృష్టించబడింది. దయచేసి మీ వివరాలతో లాగిన్ చేయండి.'
+        'Account created successfully. You are now signed in.',
+        'ఖాతా విజయవంతంగా సృష్టించబడింది. మీరు ఇప్పుడు సైన్ ఇన్ అయ్యారు.'
       ),
     });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/firebase-session', requireFirebaseAuth, async (req: AuthRequest, res) => {
+    try {
+      const decoded = req.user!;
+      const db = getDb();
+      const localUser = ensureLocalUserForFirebase(db, decoded);
+
+      if (isCloudSqlConfigured()) {
+        try {
+          await getOrCreateFirebaseUser({
+            uid: decoded.uid,
+            email: decoded.email || `${decoded.uid}@firebase.local`,
+            name: decoded.name,
+            studentIdCode: localUser.studentIdCode,
+          });
+        } catch (err) {
+          console.error('Cloud SQL firebase-session sync warning:', err);
+        }
+      }
+
+      const userRow = db
+        .prepare(
+          `SELECT id, name, email, phone, role, student_type, student_id_code, created_at
+           FROM users WHERE id = ?`
+        )
+        .get(localUser.id) as
+        | {
+            id: number;
+            name: string;
+            email: string | null;
+            phone: string | null;
+            role: 'student' | 'admin';
+            student_type: 'online' | 'in_person';
+            student_id_code: string | null;
+            created_at: string;
+          }
+        | undefined;
+
+      if (!userRow) {
+        res.status(500).json({ error: MSG.SERVER_ERROR });
+        return;
+      }
+
+      let membership = null;
+      let courseProgressPct = 0;
+      let hasIdCard = false;
+
+      if (userRow.role === 'student') {
+        const memRow = db
+          .prepare(
+            `SELECT id, membership_code, status, total_hours, remaining_hours, issued_at, expires_at
+             FROM memberships
+             WHERE user_id = ? AND status = 'active' AND datetime(expires_at) > datetime('now')`
+          )
+          .get(userRow.id) as
+          | {
+              id: number;
+              membership_code: string;
+              status: string;
+              total_hours: number;
+              remaining_hours: number;
+              issued_at: string;
+              expires_at: string;
+            }
+          | undefined;
+        if (memRow) {
+          membership = {
+            id: memRow.id,
+            membershipCode: memRow.membership_code,
+            status: memRow.status,
+            totalHours: memRow.total_hours,
+            remainingHours: memRow.remaining_hours,
+            issuedAt: memRow.issued_at,
+            expiresAt: memRow.expires_at,
+          };
+        }
+        const progressRow = db
+          .prepare('SELECT AVG(progress_pct) AS avgPct FROM enrollments WHERE user_id = ?')
+          .get(userRow.id) as { avgPct: number | null } | undefined;
+        courseProgressPct =
+          progressRow?.avgPct !== null && progressRow?.avgPct !== undefined
+            ? Math.round(progressRow.avgPct)
+            : 0;
+        const idCardRow = db
+          .prepare('SELECT id FROM student_id_cards WHERE user_id = ?')
+          .get(userRow.id) as { id: number } | undefined;
+        hasIdCard = Boolean(idCardRow);
+      }
+
+      res.json({
+        user: {
+          id: userRow.id,
+          name: userRow.name,
+          email: userRow.email,
+          phone: userRow.phone,
+          role: userRow.role,
+          studentType: userRow.student_type,
+          studentIdCode: userRow.student_id_code,
+          courseProgressPct,
+          hasIdCard,
+          createdAt: userRow.created_at,
+        },
+        hasActiveMembership: Boolean(membership),
+        membership,
+      });
+    } catch (error) {
+      console.error('Failed to establish Firebase session:', error);
+      res.status(500).json({ error: MSG.SERVER_ERROR });
+    }
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
     const db = getDb();
     const identifierRaw =
       typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
@@ -1315,7 +1541,7 @@ export function createApp(): express.Express {
     }
 
     const normalizedPhone = normalizePhone(identifierRaw);
-    const user = db
+    let user = db
       .prepare(
         `SELECT id, name, email, phone, password_hash, role, student_type, student_id_code, created_at
          FROM users
@@ -1335,6 +1561,49 @@ export function createApp(): express.Express {
         }
       | undefined;
 
+    // Restore student account seamlessly from Cloud SQL if not found in local DB
+    if (!user && isCloudSqlConfigured()) {
+      try {
+        const cloudUser = await getCloudSqlUserByIdentifier(identifierRaw, normalizedPhone);
+        if (cloudUser && cloudUser.passwordHash && verifyPassword(password, cloudUser.passwordHash)) {
+          const restoredCode =
+            cloudUser.studentIdCode || generateNextStudentIdCode(db, 'ST');
+          const restoredType: 'online' | 'in_person' =
+            cloudUser.studentType === 'in_person' ? 'in_person' : 'online';
+          const ins = db
+            .prepare(
+              `INSERT INTO users (name, email, phone, password_hash, role, student_type, student_id_code)
+               VALUES (?, ?, ?, ?, 'student', ?, ?)`
+            )
+            .run(
+              cloudUser.name,
+              cloudUser.email,
+              cloudUser.phone,
+              cloudUser.passwordHash,
+              restoredType,
+              restoredCode
+            );
+          const restoredId = Number(ins.lastInsertRowid);
+          const row = db
+            .prepare('SELECT created_at FROM users WHERE id = ?')
+            .get(restoredId) as { created_at: string } | undefined;
+          user = {
+            id: restoredId,
+            name: cloudUser.name,
+            email: cloudUser.email,
+            phone: cloudUser.phone,
+            password_hash: cloudUser.passwordHash,
+            role: 'student',
+            student_type: restoredType,
+            student_id_code: restoredCode,
+            created_at: row?.created_at || new Date().toISOString(),
+          };
+        }
+      } catch (err) {
+        console.error('Cloud SQL student restore warning during login:', err);
+      }
+    }
+
     if (!user || !verifyPassword(password, user.password_hash)) {
       res.status(401).json({ error: MSG.INVALID_CREDENTIALS });
       return;
@@ -1344,6 +1613,20 @@ export function createApp(): express.Express {
     if (!studentIdCode) {
       studentIdCode = generateNextStudentIdCode(db, 'ST', user.created_at);
       db.prepare('UPDATE users SET student_id_code = ? WHERE id = ?').run(studentIdCode, user.id);
+    }
+
+    if (isCloudSqlConfigured() && user.email) {
+      syncStudentAccountToCloudSql({
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        passwordHash: user.password_hash,
+        role: 'student',
+        studentType: user.student_type,
+        studentIdCode,
+      }).catch((err) => {
+        console.error('Cloud SQL student login backup warning:', err);
+      });
     }
 
     const sessionId = generateSessionId();
@@ -1872,9 +2155,9 @@ export function createApp(): express.Express {
     const db = getDb();
     const student = db
       .prepare(
-        "SELECT id, email FROM users WHERE role = 'student' AND LOWER(email) = LOWER(?) LIMIT 1"
+        "SELECT id, email, phone FROM users WHERE role = 'student' AND LOWER(email) = LOWER(?) LIMIT 1"
       )
-      .get(email) as { id: number; email: string } | undefined;
+      .get(email) as { id: number; email: string; phone: string | null } | undefined;
 
     if (!student || !student.email) {
       res.status(400).json({ error: MSG.OTP_INVALID_OR_EXPIRED });
@@ -1910,6 +2193,7 @@ export function createApp(): express.Express {
       return;
     }
 
+    const nextPasswordHash = hashPassword(newPassword);
     db.exec('BEGIN');
     try {
       db.prepare("UPDATE student_password_resets SET used_at = datetime('now') WHERE id = ?").run(
@@ -1917,7 +2201,7 @@ export function createApp(): express.Express {
       );
       db.prepare(
         'UPDATE users SET password_hash = ?, reset_requested_at = NULL WHERE id = ?'
-      ).run(hashPassword(newPassword), student.id);
+      ).run(nextPasswordHash, student.id);
       db.prepare(
         "UPDATE student_sessions SET is_active = 0, logged_out_at = COALESCE(logged_out_at, datetime('now')) WHERE user_id = ? AND is_active = 1"
       ).run(student.id);
@@ -1925,6 +2209,14 @@ export function createApp(): express.Express {
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
+    }
+
+    if (isCloudSqlConfigured()) {
+      updateCloudSqlStudentPassword(student.email, student.phone ?? null, nextPasswordHash).catch(
+        (err) => {
+          console.error('Cloud SQL email reset password sync warning:', err);
+        }
+      );
     }
 
     res.json({ ok: true, message: MSG.STUDENT_PASSWORD_RESET_DONE });
@@ -2076,11 +2368,11 @@ export function createApp(): express.Express {
     const student = db
       .prepare(
         isEmail
-          ? "SELECT id, phone FROM users WHERE role = 'student' AND LOWER(email) = LOWER(?) LIMIT 1"
-          : "SELECT id, phone FROM users WHERE role = 'student' AND phone = ? LIMIT 1"
+          ? "SELECT id, email, phone FROM users WHERE role = 'student' AND LOWER(email) = LOWER(?) LIMIT 1"
+          : "SELECT id, email, phone FROM users WHERE role = 'student' AND phone = ? LIMIT 1"
       )
       .get(isEmail ? normalizedEmail : normalizedPhone) as
-      | { id: number; phone: string | null }
+      | { id: number; email: string | null; phone: string | null }
       | undefined;
 
     if (!student || !student.phone) {
@@ -2117,6 +2409,7 @@ export function createApp(): express.Express {
       return;
     }
 
+    const nextPasswordHashSms = hashPassword(newPassword);
     db.exec('BEGIN');
     try {
       db.prepare("UPDATE student_password_resets SET used_at = datetime('now') WHERE id = ?").run(
@@ -2124,7 +2417,7 @@ export function createApp(): express.Express {
       );
       db.prepare(
         'UPDATE users SET password_hash = ?, reset_requested_at = NULL WHERE id = ?'
-      ).run(hashPassword(newPassword), student.id);
+      ).run(nextPasswordHashSms, student.id);
       db.prepare(
         "UPDATE student_sessions SET is_active = 0, logged_out_at = COALESCE(logged_out_at, datetime('now')) WHERE user_id = ? AND is_active = 1"
       ).run(student.id);
@@ -2132,6 +2425,14 @@ export function createApp(): express.Express {
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
+    }
+
+    if (isCloudSqlConfigured()) {
+      updateCloudSqlStudentPassword(student.email ?? null, student.phone, nextPasswordHashSms).catch(
+        (err) => {
+          console.error('Cloud SQL SMS reset password sync warning:', err);
+        }
+      );
     }
 
     res.json({ ok: true, message: MSG.STUDENT_PASSWORD_RESET_DONE });
@@ -4566,12 +4867,13 @@ export function createApp(): express.Express {
 
       const studentIdCode = generateNextStudentIdCode(db, course?.slug || 'ST');
 
+      const adminStudentHash = hashPassword(password);
       const ins = db
         .prepare(
           `INSERT INTO users (name, email, phone, password_hash, role, student_type, student_id_code)
            VALUES (?, ?, ?, ?, 'student', ?, ?)`
         )
-        .run(name, emailValue, phoneRaw, hashPassword(password), studentType, studentIdCode);
+        .run(name, emailValue, phoneRaw, adminStudentHash, studentType, studentIdCode);
       const studentId = Number(ins.lastInsertRowid);
 
       if (course) {
@@ -4588,6 +4890,21 @@ export function createApp(): express.Express {
       }
 
       db.exec('COMMIT');
+
+      if (isCloudSqlConfigured() && emailValue) {
+        syncStudentAccountToCloudSql({
+          name,
+          email: emailValue,
+          phone: phoneRaw,
+          passwordHash: adminStudentHash,
+          role: 'student',
+          studentType,
+          studentIdCode,
+        }).catch((err) => {
+          console.error('Cloud SQL admin student sync warning:', err);
+        });
+      }
+
       res
         .status(201)
         .json({ id: studentId, name, email: emailValue, phone: phoneRaw, studentType, studentIdCode });

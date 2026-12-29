@@ -161,14 +161,31 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
     return (
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-16 text-center space-y-4">
         <p className="text-lg font-semibold text-slate-900">{error || 'Course not found.'}</p>
-        <button
-          type="button"
-          onClick={() => onNavigate('/')}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-medium hover:bg-slate-800"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          <span>Back to Course Catalog</span>
-        </button>
+        <p className="text-sm text-slate-600">
+          Your account credentials remain saved. Sign in again to continue this course without
+          registering again.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+          <button
+            type="button"
+            onClick={() =>
+              onNavigate(
+                `/login?relogin=1&next=${encodeURIComponent(`/courses/${encodeURIComponent(slug)}`)}`
+              )
+            }
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#008FA3] text-white text-sm font-semibold hover:bg-[#007285] transition-colors"
+          >
+            <span>Sign In Again to Continue</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('/')}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-sm font-medium hover:bg-slate-50 transition-colors"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Back to Course Catalog</span>
+          </button>
+        </div>
       </div>
     );
   }

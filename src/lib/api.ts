@@ -1,3 +1,5 @@
+import { auth } from './firebase';
+
 let inMemoryToken: string | null = null;
 let onUnauthorizedHandler: (() => void) | null = null;
 
@@ -30,17 +32,45 @@ function isCredentialAuthRoute(path: string): boolean {
   );
 }
 
+async function resolveBearerHeader(forceRefreshFirebase = false): Promise<{
+  token: string | null;
+  source: 'memory' | 'firebase' | 'none';
+}> {
+  if (inMemoryToken) {
+    return { token: inMemoryToken, source: 'memory' };
+  }
+  const fbUser = auth.currentUser;
+  if (fbUser) {
+    try {
+      const idToken = await fbUser.getIdToken(forceRefreshFirebase);
+      return { token: idToken, source: 'firebase' };
+    } catch {
+      return { token: null, source: 'none' };
+    }
+  }
+  return { token: null, source: 'none' };
+}
+
 export async function apiRequest<T>(
   path: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  _retried = false
 ): Promise<T> {
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
   }
-  const sentToken = inMemoryToken;
-  if (sentToken) {
-    headers.set('Authorization', `Bearer ${sentToken}`);
+
+  let usedSource: 'memory' | 'firebase' | 'none' = 'none';
+  let sentToken: string | null = null;
+
+  if (!headers.has('Authorization')) {
+    const resolved = await resolveBearerHeader(_retried);
+    sentToken = resolved.token;
+    usedSource = resolved.source;
+    if (sentToken) {
+      headers.set('Authorization', `Bearer ${sentToken}`);
+    }
   }
 
   const res = await fetch(path, {
@@ -50,7 +80,22 @@ export async function apiRequest<T>(
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401 && sentToken && !isCredentialAuthRoute(path) && sentToken === inMemoryToken) {
+    if (
+      res.status === 401 &&
+      usedSource === 'firebase' &&
+      !_retried &&
+      auth.currentUser &&
+      !isCredentialAuthRoute(path)
+    ) {
+      return apiRequest<T>(path, options, true);
+    }
+
+    if (
+      res.status === 401 &&
+      sentToken &&
+      !isCredentialAuthRoute(path) &&
+      ((usedSource === 'memory' && sentToken === inMemoryToken) || usedSource === 'firebase')
+    ) {
       onUnauthorizedHandler?.();
     }
     const errMsg =
