@@ -1,15 +1,17 @@
 import { and, eq, or, sql } from 'drizzle-orm';
-import { db } from './index.ts';
+import { ensurePostgresSchema, getPostgresDb } from './index.ts';
 import { users } from './schema.ts';
 
-export interface CloudSqlUserInput {
+export interface PostgresUserInput {
   uid: string;
   email: string;
   name?: string;
   studentIdCode?: string | null;
 }
 
-export async function getOrCreateFirebaseUser(input: CloudSqlUserInput) {
+export async function getOrCreateFirebaseUser(input: PostgresUserInput) {
+  await ensurePostgresSchema();
+  const db = getPostgresDb();
   const email = input.email.trim().toLowerCase();
   const displayName = (input.name?.trim() || email.split('@')[0] || 'Student').slice(0, 80);
 
@@ -36,7 +38,7 @@ export async function getOrCreateFirebaseUser(input: CloudSqlUserInput) {
       const existingByEmail = await db
         .select()
         .from(users)
-        .where(eq(users.email, email))
+        .where(sql`lower(${users.email}) = ${email}`)
         .limit(1);
 
       if (existingByEmail[0]) {
@@ -73,7 +75,7 @@ export async function getOrCreateFirebaseUser(input: CloudSqlUserInput) {
   }
 }
 
-export async function syncStudentAccountToCloudSql(account: {
+export async function syncStudentAccountToPostgres(account: {
   name: string;
   email: string;
   phone?: string | null;
@@ -82,28 +84,45 @@ export async function syncStudentAccountToCloudSql(account: {
   studentType?: 'online' | 'in_person';
   studentIdCode?: string | null;
 }) {
+  await ensurePostgresSchema();
+  const db = getPostgresDb();
   const email = account.email.trim().toLowerCase();
+  const phone = account.phone?.trim() || null;
+
   try {
+    const matchExpr = phone
+      ? or(sql`lower(${users.email}) = ${email}`, eq(users.phone, phone))
+      : sql`lower(${users.email}) = ${email}`;
+
+    const existing = await db.select().from(users).where(matchExpr).limit(1);
+    if (existing[0]) {
+      const updated = await db
+        .update(users)
+        .set({
+          name: account.name,
+          email,
+          phone: phone ?? existing[0].phone,
+          ...(account.passwordHash ? { passwordHash: account.passwordHash } : {}),
+          studentType: account.studentType ?? existing[0].studentType,
+          ...(account.studentIdCode && !existing[0].studentIdCode
+            ? { studentIdCode: account.studentIdCode }
+            : {}),
+        })
+        .where(eq(users.id, existing[0].id))
+        .returning();
+      return updated[0] ?? existing[0];
+    }
+
     const result = await db
       .insert(users)
       .values({
         name: account.name,
         email,
-        phone: account.phone ?? null,
+        phone,
         passwordHash: account.passwordHash,
         role: account.role,
         studentType: account.studentType ?? 'online',
         studentIdCode: account.studentIdCode ?? null,
-      })
-      .onConflictDoUpdate({
-        target: users.email,
-        set: {
-          name: account.name,
-          phone: account.phone ?? null,
-          ...(account.passwordHash ? { passwordHash: account.passwordHash } : {}),
-          studentType: account.studentType ?? 'online',
-          ...(account.studentIdCode ? { studentIdCode: account.studentIdCode } : {}),
-        },
       })
       .returning();
     return result[0];
@@ -113,12 +132,14 @@ export async function syncStudentAccountToCloudSql(account: {
   }
 }
 
-export async function getCloudSqlUserByEmail(email: string) {
+export async function getPostgresUserByEmail(email: string) {
+  await ensurePostgresSchema();
+  const db = getPostgresDb();
   try {
     const rows = await db
       .select()
       .from(users)
-      .where(eq(users.email, email.trim().toLowerCase()))
+      .where(sql`lower(${users.email}) = ${email.trim().toLowerCase()}`)
       .limit(1);
     return rows[0] ?? null;
   } catch (error) {
@@ -127,10 +148,12 @@ export async function getCloudSqlUserByEmail(email: string) {
   }
 }
 
-export async function getCloudSqlUserByIdentifier(
+export async function getPostgresUserByIdentifier(
   identifierRaw: string,
   normalizedPhone: string
 ) {
+  await ensurePostgresSchema();
+  const db = getPostgresDb();
   const cleanEmail = identifierRaw.trim().toLowerCase();
   const cleanPhone = normalizedPhone.trim();
   try {
@@ -150,7 +173,7 @@ export async function getCloudSqlUserByIdentifier(
   }
 }
 
-export async function updateCloudSqlStudentPassword(
+export async function updatePostgresStudentPassword(
   email: string | null,
   phone: string | null,
   passwordHash: string
@@ -158,6 +181,8 @@ export async function updateCloudSqlStudentPassword(
   const cleanEmail = email?.trim().toLowerCase() || '';
   const cleanPhone = phone?.trim() || '';
   if (!cleanEmail && !cleanPhone) return;
+  await ensurePostgresSchema();
+  const db = getPostgresDb();
   try {
     const matchExpr =
       cleanEmail && cleanPhone
@@ -176,13 +201,15 @@ export async function updateCloudSqlStudentPassword(
   }
 }
 
-export async function deleteCloudSqlStudentByEmailOrPhone(
+export async function deletePostgresStudentByEmailOrPhone(
   email: string | null,
   phone: string | null
 ) {
   const cleanEmail = email?.trim().toLowerCase() || '';
   const cleanPhone = phone?.trim() || '';
   if (!cleanEmail && !cleanPhone) return;
+  await ensurePostgresSchema();
+  const db = getPostgresDb();
   try {
     const matchExpr =
       cleanEmail && cleanPhone

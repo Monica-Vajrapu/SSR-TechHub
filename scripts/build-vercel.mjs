@@ -27,6 +27,7 @@ execSync(
     '--target=node22',
     '--format=cjs',
     '--external:node:*',
+    '--external:pg-native',
     '--outfile=' + JSON.stringify(handlerPath),
   ].join(' '),
   { stdio: 'inherit', cwd: root }

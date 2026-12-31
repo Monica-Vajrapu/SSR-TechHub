@@ -26,14 +26,14 @@ import { MSG, bi } from './messages.ts';
 import { getModuleQuiz, MODULE_LEVELS, type QuizQuestion } from './moduleQuizzes.ts';
 import { adminAuth } from '../src/lib/firebase-admin.ts';
 import { requireFirebaseAuth, type AuthRequest } from '../src/middleware/auth.ts';
-import { isCloudSqlConfigured } from '../src/db/index.ts';
+import { isPostgresConfigured } from '../src/db/index.ts';
 import {
-  deleteCloudSqlStudentByEmailOrPhone,
-  getCloudSqlUserByEmail,
-  getCloudSqlUserByIdentifier,
+  deletePostgresStudentByEmailOrPhone,
+  getPostgresUserByEmail,
+  getPostgresUserByIdentifier,
   getOrCreateFirebaseUser,
-  syncStudentAccountToCloudSql,
-  updateCloudSqlStudentPassword,
+  syncStudentAccountToPostgres,
+  updatePostgresStudentPassword,
 } from '../src/db/users.ts';
 
 interface AuthenticatedRequest extends Request {
@@ -830,19 +830,19 @@ async function resolveBearerTokenAsync(token: string): Promise<TokenPayload | nu
         | undefined;
     }
 
-    // Restore student seamlessly from Cloud SQL if missing locally; reject if deleted from Cloud SQL
-    if (!user && isCloudSqlConfigured() && hmacPayload.role === 'student' && hmacPayload.email) {
+    // Restore student seamlessly from PostgreSQL if missing locally; reject if deleted
+    if (!user && isPostgresConfigured() && hmacPayload.role === 'student' && hmacPayload.email) {
       try {
-        const cloudUser = await getCloudSqlUserByEmail(hmacPayload.email);
-        if (!cloudUser || cloudUser.role !== 'student') {
+        const pgUser = await getPostgresUserByEmail(hmacPayload.email);
+        if (!pgUser || pgUser.role !== 'student') {
           return null;
         }
-        const restoredCode = cloudUser.studentIdCode || generateNextStudentIdCode(db, 'ST');
+        const restoredCode = pgUser.studentIdCode || generateNextStudentIdCode(db, 'ST');
         const restoredType: 'online' | 'in_person' =
-          cloudUser.studentType === 'in_person' ? 'in_person' : 'online';
+          pgUser.studentType === 'in_person' ? 'in_person' : 'online';
         const existingLocal = db
           .prepare('SELECT id, role, email FROM users WHERE LOWER(email) = LOWER(?)')
-          .get(cloudUser.email || hmacPayload.email) as
+          .get(pgUser.email || hmacPayload.email) as
           | { id: number; role: string; email: string | null }
           | undefined;
         if (existingLocal) {
@@ -854,21 +854,21 @@ async function resolveBearerTokenAsync(token: string): Promise<TokenPayload | nu
                VALUES (?, ?, ?, ?, 'student', ?, ?)`
             )
             .run(
-              cloudUser.name,
-              cloudUser.email,
-              cloudUser.phone,
-              cloudUser.passwordHash || hashPassword(crypto.randomBytes(24).toString('hex')),
+              pgUser.name,
+              pgUser.email,
+              pgUser.phone,
+              pgUser.passwordHash || hashPassword(crypto.randomBytes(24).toString('hex')),
               restoredType,
               restoredCode
             );
           user = {
             id: Number(ins.lastInsertRowid),
             role: 'student',
-            email: cloudUser.email,
+            email: pgUser.email,
           };
         }
       } catch (err) {
-        console.error('Cloud SQL student restore warning during session check:', err);
+        console.error('PostgreSQL student restore warning during session check:', err);
         return null;
       }
     }
@@ -1093,6 +1093,7 @@ export function createApp(): express.Express {
         ok: true,
         service: 'SSR Technologies API',
         dbReady: true,
+        persistentDb: isPostgresConfigured() ? 'postgres' : 'sqlite-local',
         courseCount: row.cnt,
       });
     } catch (err) {
@@ -1491,31 +1492,29 @@ export function createApp(): express.Express {
       return;
     }
 
-    if (isCloudSqlConfigured()) {
+    if (isPostgresConfigured()) {
       try {
-        const existingCloud = await getCloudSqlUserByIdentifier(email, phone);
-        if (existingCloud) {
+        const existingPg = await getPostgresUserByIdentifier(email, phone);
+        if (existingPg) {
           res.status(409).json({ error: MSG.DUPLICATE_ACCOUNT });
           return;
         }
       } catch (err) {
-        console.error('Cloud SQL duplicate check warning during registration:', err);
+        console.error('PostgreSQL duplicate check failed during registration:', err);
+        res.status(503).json({
+          error:
+            'Database connection temporarily unavailable. Please verify DATABASE_URL and try again.',
+        });
+        return;
       }
     }
 
     const hash = hashPassword(password);
     const studentIdCode = generateNextStudentIdCode(db, 'ST');
-    const insertRes = db
-      .prepare(
-        `INSERT INTO users (name, email, phone, password_hash, role, student_type, student_id_code)
-         VALUES (?, ?, ?, ?, 'student', 'online', ?)`
-      )
-      .run(name, email, phone, hash, studentIdCode);
-    const newUserId = Number(insertRes.lastInsertRowid);
 
-    if (isCloudSqlConfigured()) {
+    if (isPostgresConfigured()) {
       try {
-        await syncStudentAccountToCloudSql({
+        await syncStudentAccountToPostgres({
           name,
           email,
           phone,
@@ -1525,9 +1524,22 @@ export function createApp(): express.Express {
           studentIdCode,
         });
       } catch (err) {
-        console.error('Cloud SQL student registration sync warning:', err);
+        console.error('PostgreSQL student registration failed:', err);
+        res.status(503).json({
+          error:
+            'Unable to save your account right now. Please try again in a moment.',
+        });
+        return;
       }
     }
+
+    const insertRes = db
+      .prepare(
+        `INSERT INTO users (name, email, phone, password_hash, role, student_type, student_id_code)
+         VALUES (?, ?, ?, ?, 'student', 'online', ?)`
+      )
+      .run(name, email, phone, hash, studentIdCode);
+    const newUserId = Number(insertRes.lastInsertRowid);
 
     const sessionId = generateSessionId();
     const userAgent = String(req.headers['user-agent'] || '').slice(0, 200);
@@ -1575,7 +1587,7 @@ export function createApp(): express.Express {
       const db = getDb();
       const localUser = ensureLocalUserForFirebase(db, decoded);
 
-      if (isCloudSqlConfigured()) {
+      if (isPostgresConfigured()) {
         try {
           await getOrCreateFirebaseUser({
             uid: decoded.uid,
@@ -1584,7 +1596,7 @@ export function createApp(): express.Express {
             studentIdCode: localUser.studentIdCode,
           });
         } catch (err) {
-          console.error('Cloud SQL firebase-session sync warning:', err);
+          console.error('PostgreSQL firebase-session sync warning:', err);
         }
       }
 
@@ -1711,25 +1723,24 @@ export function createApp(): express.Express {
         }
       | undefined;
 
-    // Restore student account seamlessly from Cloud SQL if not found in local DB
-    if (!user && isCloudSqlConfigured()) {
+    // Restore student account seamlessly from PostgreSQL if not found in local DB
+    if (!user && isPostgresConfigured()) {
       try {
-        const cloudUser = await getCloudSqlUserByIdentifier(identifierRaw, normalizedPhone);
-        if (cloudUser && cloudUser.passwordHash && verifyPassword(password, cloudUser.passwordHash)) {
-          const restoredCode =
-            cloudUser.studentIdCode || generateNextStudentIdCode(db, 'ST');
+        const pgUser = await getPostgresUserByIdentifier(identifierRaw, normalizedPhone);
+        if (pgUser && pgUser.passwordHash && verifyPassword(password, pgUser.passwordHash)) {
+          const restoredCode = pgUser.studentIdCode || generateNextStudentIdCode(db, 'ST');
           const restoredType: 'online' | 'in_person' =
-            cloudUser.studentType === 'in_person' ? 'in_person' : 'online';
+            pgUser.studentType === 'in_person' ? 'in_person' : 'online';
           const ins = db
             .prepare(
               `INSERT INTO users (name, email, phone, password_hash, role, student_type, student_id_code)
                VALUES (?, ?, ?, ?, 'student', ?, ?)`
             )
             .run(
-              cloudUser.name,
-              cloudUser.email,
-              cloudUser.phone,
-              cloudUser.passwordHash,
+              pgUser.name,
+              pgUser.email,
+              pgUser.phone,
+              pgUser.passwordHash,
               restoredType,
               restoredCode
             );
@@ -1739,10 +1750,10 @@ export function createApp(): express.Express {
             .get(restoredId) as { created_at: string } | undefined;
           user = {
             id: restoredId,
-            name: cloudUser.name,
-            email: cloudUser.email,
-            phone: cloudUser.phone,
-            password_hash: cloudUser.passwordHash,
+            name: pgUser.name,
+            email: pgUser.email,
+            phone: pgUser.phone,
+            password_hash: pgUser.passwordHash,
             role: 'student',
             student_type: restoredType,
             student_id_code: restoredCode,
@@ -1750,7 +1761,7 @@ export function createApp(): express.Express {
           };
         }
       } catch (err) {
-        console.error('Cloud SQL student restore warning during login:', err);
+        console.error('PostgreSQL student restore warning during login:', err);
       }
     }
 
@@ -1765,8 +1776,8 @@ export function createApp(): express.Express {
       db.prepare('UPDATE users SET student_id_code = ? WHERE id = ?').run(studentIdCode, user.id);
     }
 
-    if (isCloudSqlConfigured() && user.email) {
-      syncStudentAccountToCloudSql({
+    if (isPostgresConfigured() && user.email) {
+      syncStudentAccountToPostgres({
         name: user.name,
         email: user.email,
         phone: user.phone,
@@ -1775,7 +1786,7 @@ export function createApp(): express.Express {
         studentType: user.student_type,
         studentIdCode,
       }).catch((err) => {
-        console.error('Cloud SQL student login backup warning:', err);
+        console.error('PostgreSQL student login backup warning:', err);
       });
     }
 
@@ -2370,10 +2381,10 @@ export function createApp(): express.Express {
       throw err;
     }
 
-    if (isCloudSqlConfigured()) {
-      updateCloudSqlStudentPassword(student.email, student.phone ?? null, nextPasswordHash).catch(
+    if (isPostgresConfigured()) {
+      updatePostgresStudentPassword(student.email, student.phone ?? null, nextPasswordHash).catch(
         (err) => {
-          console.error('Cloud SQL email reset password sync warning:', err);
+          console.error('PostgreSQL email reset password sync warning:', err);
         }
       );
     }
@@ -2586,10 +2597,10 @@ export function createApp(): express.Express {
       throw err;
     }
 
-    if (isCloudSqlConfigured()) {
-      updateCloudSqlStudentPassword(student.email ?? null, student.phone, nextPasswordHashSms).catch(
+    if (isPostgresConfigured()) {
+      updatePostgresStudentPassword(student.email ?? null, student.phone, nextPasswordHashSms).catch(
         (err) => {
-          console.error('Cloud SQL SMS reset password sync warning:', err);
+          console.error('PostgreSQL SMS reset password sync warning:', err);
         }
       );
     }
@@ -5051,8 +5062,8 @@ export function createApp(): express.Express {
 
       db.exec('COMMIT');
 
-      if (isCloudSqlConfigured() && emailValue) {
-        syncStudentAccountToCloudSql({
+      if (isPostgresConfigured() && emailValue) {
+        syncStudentAccountToPostgres({
           name,
           email: emailValue,
           phone: phoneRaw,
@@ -5061,7 +5072,7 @@ export function createApp(): express.Express {
           studentType,
           studentIdCode,
         }).catch((err) => {
-          console.error('Cloud SQL admin student sync warning:', err);
+          console.error('PostgreSQL admin student sync warning:', err);
         });
       }
 
@@ -5165,9 +5176,9 @@ export function createApp(): express.Express {
       res.status(404).json({ error: MSG.STUDENT_NOT_FOUND });
       return;
     }
-    if (isCloudSqlConfigured()) {
-      deleteCloudSqlStudentByEmailOrPhone(existing.email, existing.phone).catch((err) => {
-        console.error('Cloud SQL student delete sync warning:', err);
+    if (isPostgresConfigured()) {
+      deletePostgresStudentByEmailOrPhone(existing.email, existing.phone).catch((err) => {
+        console.error('PostgreSQL student delete sync warning:', err);
       });
     }
     res.json({ ok: true });
