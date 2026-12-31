@@ -830,14 +830,22 @@ async function resolveBearerTokenAsync(token: string): Promise<TokenPayload | nu
         | undefined;
     }
 
-    // Restore student seamlessly from PostgreSQL if missing locally; reject if deleted
-    if (!user && isPostgresConfigured() && hmacPayload.role === 'student' && hmacPayload.email) {
+    // Restore user seamlessly from PostgreSQL if missing locally; reject if deleted
+    if (
+      !user &&
+      isPostgresConfigured() &&
+      (hmacPayload.role === 'student' || hmacPayload.role === 'admin') &&
+      hmacPayload.email
+    ) {
       try {
         const pgUser = await getPostgresUserByEmail(hmacPayload.email);
-        if (!pgUser || pgUser.role !== 'student') {
+        if (!pgUser || pgUser.role !== hmacPayload.role) {
           return null;
         }
-        const restoredCode = pgUser.studentIdCode || generateNextStudentIdCode(db, 'ST');
+        const restoredCode =
+          hmacPayload.role === 'student'
+            ? pgUser.studentIdCode || generateNextStudentIdCode(db, 'ST')
+            : null;
         const restoredType: 'online' | 'in_person' =
           pgUser.studentType === 'in_person' ? 'in_person' : 'online';
         const existingLocal = db
@@ -851,24 +859,25 @@ async function resolveBearerTokenAsync(token: string): Promise<TokenPayload | nu
           const ins = db
             .prepare(
               `INSERT INTO users (name, email, phone, password_hash, role, student_type, student_id_code)
-               VALUES (?, ?, ?, ?, 'student', ?, ?)`
+               VALUES (?, ?, ?, ?, ?, ?, ?)`
             )
             .run(
               pgUser.name,
               pgUser.email,
               pgUser.phone,
               pgUser.passwordHash || hashPassword(crypto.randomBytes(24).toString('hex')),
+              hmacPayload.role,
               restoredType,
               restoredCode
             );
           user = {
             id: Number(ins.lastInsertRowid),
-            role: 'student',
+            role: hmacPayload.role,
             email: pgUser.email,
           };
         }
       } catch (err) {
-        console.error('PostgreSQL student restore warning during session check:', err);
+        console.error('PostgreSQL user restore warning during session check:', err);
         return null;
       }
     }
@@ -1866,7 +1875,7 @@ export function createApp(): express.Express {
     });
   });
 
-  app.get('/api/auth/admin-status', (_req, res) => {
+  app.get('/api/auth/admin-status', async (_req, res) => {
     const envAdmin = getEnvAdminConfig();
     const smsConfigured = Boolean(getSmsGatewayConfig());
     if (envAdmin) {
@@ -1881,7 +1890,7 @@ export function createApp(): express.Express {
       return;
     }
     const db = getDb();
-    const adminRow = db
+    let adminRow = db
       .prepare(
         `SELECT u.id, arc.recovery_phone, arc.recovery_key_hash
          FROM users u
@@ -1893,8 +1902,20 @@ export function createApp(): express.Express {
       | { id: number; recovery_phone: string | null; recovery_key_hash: string | null }
       | undefined;
 
+    let setupRequired = !adminRow;
+    if (!adminRow && isPostgresConfigured()) {
+      try {
+        const pgAdmin = await getPostgresUserByEmail(OFFICIAL_ADMIN_EMAIL);
+        if (pgAdmin && pgAdmin.role === 'admin' && pgAdmin.passwordHash) {
+          setupRequired = false;
+        }
+      } catch (err) {
+        console.error('PostgreSQL admin status check warning:', err);
+      }
+    }
+
     res.json({
-      setupRequired: !adminRow,
+      setupRequired,
       envConfigured: false,
       officialAdminEmail: OFFICIAL_ADMIN_EMAIL,
       smsConfigured,
@@ -1903,7 +1924,7 @@ export function createApp(): express.Express {
     });
   });
 
-  app.post('/api/auth/admin-setup', (req, res) => {
+  app.post('/api/auth/admin-setup', async (req, res) => {
     const envAdmin = getEnvAdminConfig();
     if (envAdmin) {
       res.status(409).json({ error: MSG.ADMIN_ENV_MANAGED });
@@ -1933,6 +1954,32 @@ export function createApp(): express.Express {
       return;
     }
 
+    const adminPasswordHash = hashPassword(password);
+
+    if (isPostgresConfigured()) {
+      try {
+        const existingPgAdmin = await getPostgresUserByEmail(OFFICIAL_ADMIN_EMAIL);
+        if (existingPgAdmin) {
+          res.status(409).json({ error: MSG.ADMIN_ALREADY_CLAIMED });
+          return;
+        }
+        await syncStudentAccountToPostgres({
+          name,
+          email: OFFICIAL_ADMIN_EMAIL,
+          phone: null,
+          passwordHash: adminPasswordHash,
+          role: 'admin',
+          studentType: 'in_person',
+        });
+      } catch (err) {
+        console.error('PostgreSQL admin setup sync failed:', err);
+        res.status(503).json({
+          error: 'Unable to save Admin account right now. Please try again in a moment.',
+        });
+        return;
+      }
+    }
+
     db.exec('BEGIN IMMEDIATE');
     try {
       const existingAdmin = db
@@ -1959,7 +2006,7 @@ export function createApp(): express.Express {
           `INSERT INTO users (name, email, phone, password_hash, role, student_type)
            VALUES (?, ?, NULL, ?, 'admin', 'in_person')`
         )
-        .run(name, OFFICIAL_ADMIN_EMAIL, hashPassword(password));
+        .run(name, OFFICIAL_ADMIN_EMAIL, adminPasswordHash);
 
       const adminId = Number(result.lastInsertRowid);
       db.prepare(
@@ -1993,7 +2040,7 @@ export function createApp(): express.Express {
     }
   });
 
-  app.post('/api/auth/admin-login', (req, res) => {
+  app.post('/api/auth/admin-login', async (req, res) => {
     const db = getDb();
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -2045,7 +2092,7 @@ export function createApp(): express.Express {
       return;
     }
 
-    const admin = db
+    let admin = db
       .prepare(
         `SELECT id, name, email, password_hash, role
          FROM users WHERE LOWER(email) = LOWER(?) AND role = 'admin'`
@@ -2053,6 +2100,29 @@ export function createApp(): express.Express {
       .get(OFFICIAL_ADMIN_EMAIL) as
       | { id: number; name: string; email: string; password_hash: string; role: 'admin' }
       | undefined;
+
+    if (!admin && isPostgresConfigured()) {
+      try {
+        const pgAdmin = await getPostgresUserByEmail(OFFICIAL_ADMIN_EMAIL);
+        if (pgAdmin && pgAdmin.role === 'admin' && pgAdmin.passwordHash) {
+          const ins = db
+            .prepare(
+              `INSERT INTO users (name, email, phone, password_hash, role, student_type)
+               VALUES (?, ?, NULL, ?, 'admin', 'in_person')`
+            )
+            .run(pgAdmin.name, OFFICIAL_ADMIN_EMAIL, pgAdmin.passwordHash);
+          admin = {
+            id: Number(ins.lastInsertRowid),
+            name: pgAdmin.name,
+            email: OFFICIAL_ADMIN_EMAIL,
+            password_hash: pgAdmin.passwordHash,
+            role: 'admin',
+          };
+        }
+      } catch (err) {
+        console.error('PostgreSQL admin restore warning during login:', err);
+      }
+    }
 
     if (!admin) {
       res.status(409).json({
@@ -2066,6 +2136,19 @@ export function createApp(): express.Express {
     if (!verifyPassword(password, admin.password_hash)) {
       res.status(401).json({ error: MSG.INVALID_CREDENTIALS });
       return;
+    }
+
+    if (isPostgresConfigured()) {
+      syncStudentAccountToPostgres({
+        name: admin.name,
+        email: admin.email,
+        phone: null,
+        passwordHash: admin.password_hash,
+        role: 'admin',
+        studentType: 'in_person',
+      }).catch((err) => {
+        console.error('PostgreSQL admin login backup warning:', err);
+      });
     }
 
     const token = signToken({ userId: admin.id, role: 'admin', email: admin.email });
@@ -2686,16 +2769,30 @@ export function createApp(): express.Express {
       return;
     }
 
+    const nextAdminPasswordHash = hashPassword(newPassword);
     db.exec('BEGIN IMMEDIATE');
     try {
       db.prepare("UPDATE admin_password_resets SET used_at = datetime('now') WHERE id = ?").run(
         resetRow.id
       );
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
-        hashPassword(newPassword),
+        nextAdminPasswordHash,
         admin.id
       );
       db.exec('COMMIT');
+
+      if (isPostgresConfigured()) {
+        syncStudentAccountToPostgres({
+          name: 'Institute Admin',
+          email: OFFICIAL_ADMIN_EMAIL,
+          phone: null,
+          passwordHash: nextAdminPasswordHash,
+          role: 'admin',
+          studentType: 'in_person',
+        }).catch((err) => {
+          console.error('PostgreSQL admin password reset sync warning:', err);
+        });
+      }
 
       res.json({
         ok: true,
@@ -2796,12 +2893,25 @@ export function createApp(): express.Express {
     }
 
     const nextRecoveryKey = generateRecoveryKey();
+    const nextAdminRecoveryHash = hashPassword(newPassword);
     db.exec('BEGIN IMMEDIATE');
     try {
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
-        hashPassword(newPassword),
+        nextAdminRecoveryHash,
         admin.id
       );
+      if (isPostgresConfigured()) {
+        syncStudentAccountToPostgres({
+          name: 'Institute Admin',
+          email: OFFICIAL_ADMIN_EMAIL,
+          phone: null,
+          passwordHash: nextAdminRecoveryHash,
+          role: 'admin',
+          studentType: 'in_person',
+        }).catch((err) => {
+          console.error('PostgreSQL admin recovery password reset sync warning:', err);
+        });
+      }
       db.prepare(
         `UPDATE admin_recovery_config
          SET recovery_key_hash = ?, failed_reset_attempts = 0, updated_at = datetime('now')
