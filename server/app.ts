@@ -28,6 +28,8 @@ import { adminAuth } from '../src/lib/firebase-admin.ts';
 import { requireFirebaseAuth, type AuthRequest } from '../src/middleware/auth.ts';
 import { isCloudSqlConfigured } from '../src/db/index.ts';
 import {
+  deleteCloudSqlStudentByEmailOrPhone,
+  getCloudSqlUserByEmail,
   getCloudSqlUserByIdentifier,
   getOrCreateFirebaseUser,
   syncStudentAccountToCloudSql,
@@ -39,11 +41,83 @@ interface AuthenticatedRequest extends Request {
   rawBody?: Buffer;
 }
 
-function getBearerToken(req: Request): string | null {
+const SESSION_COOKIE_NAME = 'ssr_session';
+// 10 years — sessions remain active until explicit logout, password reset, admin revoke, or account deletion
+const SESSION_COOKIE_MAX_AGE_SEC = 60 * 60 * 24 * 365 * 10;
+
+function setSessionCookie(res: Response, token: string): void {
+  const value = encodeURIComponent(token);
+  res.append(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${value}; Path=/; Max-Age=${SESSION_COOKIE_MAX_AGE_SEC}; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function clearSessionCookie(res: Response): void {
+  res.append(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function readCookieValue(req: Request, name: string): string | null {
+  const raw = req.headers.cookie;
+  if (!raw) return null;
+  const parts = raw.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      const val = part.slice(idx + 1).trim();
+      if (!val) return null;
+      try {
+        return decodeURIComponent(val);
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function getAuthTokenFromRequest(req: Request): {
+  token: string | null;
+  source: 'bearer' | 'cookie' | 'none';
+} {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) return null;
-  const token = header.slice(7).trim();
-  return token || null;
+  if (header && header.startsWith('Bearer ')) {
+    const token = header.slice(7).trim();
+    if (token) return { token, source: 'bearer' };
+  }
+  const cookieToken = readCookieValue(req, SESSION_COOKIE_NAME);
+  if (cookieToken) return { token: cookieToken, source: 'cookie' };
+  return { token: null, source: 'none' };
+}
+
+function isValidCookieCsrf(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return true;
+  }
+  const requestedWith = req.headers['x-requested-with'];
+  if (typeof requestedWith === 'string' && requestedWith === 'SSR-TechHub') {
+    return true;
+  }
+  const origin = req.headers.origin;
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const hostHeader = (typeof forwardedHost === 'string' ? forwardedHost.split(',')[0].trim() : '') || req.headers.host || '';
+  if (typeof origin === 'string' && hostHeader) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      if (originHost === hostHeader.toLowerCase()) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function safeTimingEqual(a: string, b: string): boolean {
@@ -733,21 +807,88 @@ async function resolveBearerTokenAsync(token: string): Promise<TokenPayload | nu
   const db = getDb();
 
   if (hmacPayload) {
-    const user = db
-      .prepare('SELECT id, role FROM users WHERE id = ?')
-      .get(hmacPayload.userId) as { id: number; role: string } | undefined;
+    let user = db
+      .prepare('SELECT id, role, email FROM users WHERE id = ?')
+      .get(hmacPayload.userId) as { id: number; role: string; email: string | null } | undefined;
+
+    // Prevent stale numeric ID collisions after serverless cold starts when email is encoded
+    if (
+      user &&
+      hmacPayload.email &&
+      user.email &&
+      user.email.trim().toLowerCase() !== hmacPayload.email.trim().toLowerCase()
+    ) {
+      user = undefined;
+    }
+
+    // If not matched by ID (e.g., after cold start / DB reset), look up by email locally first
+    if (!user && hmacPayload.email) {
+      user = db
+        .prepare('SELECT id, role, email FROM users WHERE LOWER(email) = LOWER(?) AND role = ?')
+        .get(hmacPayload.email, hmacPayload.role) as
+        | { id: number; role: string; email: string | null }
+        | undefined;
+    }
+
+    // Restore student seamlessly from Cloud SQL if missing locally; reject if deleted from Cloud SQL
+    if (!user && isCloudSqlConfigured() && hmacPayload.role === 'student' && hmacPayload.email) {
+      try {
+        const cloudUser = await getCloudSqlUserByEmail(hmacPayload.email);
+        if (!cloudUser || cloudUser.role !== 'student') {
+          return null;
+        }
+        const restoredCode = cloudUser.studentIdCode || generateNextStudentIdCode(db, 'ST');
+        const restoredType: 'online' | 'in_person' =
+          cloudUser.studentType === 'in_person' ? 'in_person' : 'online';
+        const existingLocal = db
+          .prepare('SELECT id, role, email FROM users WHERE LOWER(email) = LOWER(?)')
+          .get(cloudUser.email || hmacPayload.email) as
+          | { id: number; role: string; email: string | null }
+          | undefined;
+        if (existingLocal) {
+          user = existingLocal;
+        } else {
+          const ins = db
+            .prepare(
+              `INSERT INTO users (name, email, phone, password_hash, role, student_type, student_id_code)
+               VALUES (?, ?, ?, ?, 'student', ?, ?)`
+            )
+            .run(
+              cloudUser.name,
+              cloudUser.email,
+              cloudUser.phone,
+              cloudUser.passwordHash || hashPassword(crypto.randomBytes(24).toString('hex')),
+              restoredType,
+              restoredCode
+            );
+          user = {
+            id: Number(ins.lastInsertRowid),
+            role: 'student',
+            email: cloudUser.email,
+          };
+        }
+      } catch (err) {
+        console.error('Cloud SQL student restore warning during session check:', err);
+        return null;
+      }
+    }
+
     if (!user || user.role !== hmacPayload.role) {
       return null;
     }
     if (hmacPayload.role === 'student' && hmacPayload.sessionId) {
       const session = db
         .prepare('SELECT is_active FROM student_sessions WHERE token_id = ? AND user_id = ?')
-        .get(hmacPayload.sessionId, hmacPayload.userId) as { is_active: number } | undefined;
+        .get(hmacPayload.sessionId, user.id) as { is_active: number } | undefined;
       if (session && session.is_active !== 1) {
         return null;
       }
     }
-    return hmacPayload;
+    return {
+      ...hmacPayload,
+      userId: user.id,
+      email: user.email || hmacPayload.email,
+    };
   }
 
   // Fallback: cryptographically verify Firebase ID tokens (3-segment JWT)
@@ -768,15 +909,23 @@ async function resolveBearerTokenAsync(token: string): Promise<TokenPayload | nu
 }
 
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const token = getBearerToken(req);
+  const { token, source } = getAuthTokenFromRequest(req);
   if (!token) {
     res.status(401).json({ error: MSG.UNAUTHORIZED });
+    return;
+  }
+
+  if (source === 'cookie' && !isValidCookieCsrf(req)) {
+    res.status(403).json({ error: 'Cross-site request blocked.' });
     return;
   }
 
   resolveBearerTokenAsync(token)
     .then((payload) => {
       if (!payload) {
+        if (source === 'cookie') {
+          clearSessionCookie(res);
+        }
         res.status(401).json({ error: MSG.SESSION_EXPIRED });
         return;
       }
@@ -809,7 +958,7 @@ function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFuncti
 }
 
 async function resolveOptionalAuth(req: Request): Promise<TokenPayload | null> {
-  const token = getBearerToken(req);
+  const { token } = getAuthTokenFromRequest(req);
   if (!token) return null;
   return resolveBearerTokenAsync(token);
 }
@@ -1389,7 +1538,8 @@ export function createApp(): express.Express {
        VALUES (?, ?, ?, ?, 1)`
     ).run(newUserId, sessionId, userAgent, ipAddress);
 
-    const token = signToken({ userId: newUserId, role: 'student', sessionId });
+    const token = signToken({ userId: newUserId, role: 'student', sessionId, email });
+    setSessionCookie(res, token);
 
     const createdUserRow = db
       .prepare('SELECT created_at FROM users WHERE id = ?')
@@ -1638,7 +1788,13 @@ export function createApp(): express.Express {
        VALUES (?, ?, ?, ?, 1)`
     ).run(user.id, sessionId, userAgent, ipAddress);
 
-    const token = signToken({ userId: user.id, role: 'student', sessionId });
+    const token = signToken({
+      userId: user.id,
+      role: 'student',
+      sessionId,
+      email: user.email || undefined,
+    });
+    setSessionCookie(res, token);
 
     const membership = db
       .prepare(
@@ -1801,7 +1957,8 @@ export function createApp(): express.Express {
 
       db.exec('COMMIT');
 
-      const token = signToken({ userId: adminId, role: 'admin' });
+      const token = signToken({ userId: adminId, role: 'admin', email: OFFICIAL_ADMIN_EMAIL });
+      setSessionCookie(res, token);
 
       res.status(201).json({
         token,
@@ -1862,7 +2019,8 @@ export function createApp(): express.Express {
         };
       }
 
-      const token = signToken({ userId: adminRow.id, role: 'admin' });
+      const token = signToken({ userId: adminRow.id, role: 'admin', email: adminRow.email });
+      setSessionCookie(res, token);
       res.json({
         token,
         user: adminRow,
@@ -1898,7 +2056,8 @@ export function createApp(): express.Express {
       return;
     }
 
-    const token = signToken({ userId: admin.id, role: 'admin' });
+    const token = signToken({ userId: admin.id, role: 'admin', email: admin.email });
+    setSessionCookie(res, token);
     res.json({
       token,
       user: {
@@ -2667,6 +2826,7 @@ export function createApp(): express.Express {
          WHERE student_sessions.user_id = excluded.user_id`
       ).run(req.auth.userId, req.auth.sessionId);
     }
+    clearSessionCookie(res);
     res.json({ ok: true });
   });
 
@@ -4993,10 +5153,22 @@ export function createApp(): express.Express {
   app.delete('/api/admin/students/:id', requireAdmin, (req, res) => {
     const db = getDb();
     const id = Number(req.params.id);
+    const existing = db
+      .prepare("SELECT email, phone FROM users WHERE id = ? AND role = 'student'")
+      .get(id) as { email: string | null; phone: string | null } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: MSG.STUDENT_NOT_FOUND });
+      return;
+    }
     const result = db.prepare("DELETE FROM users WHERE id = ? AND role = 'student'").run(id);
     if (result.changes === 0) {
       res.status(404).json({ error: MSG.STUDENT_NOT_FOUND });
       return;
+    }
+    if (isCloudSqlConfigured()) {
+      deleteCloudSqlStudentByEmailOrPhone(existing.email, existing.phone).catch((err) => {
+        console.error('Cloud SQL student delete sync warning:', err);
+      });
     }
     res.json({ ok: true });
   });

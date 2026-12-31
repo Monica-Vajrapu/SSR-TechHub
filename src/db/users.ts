@@ -175,3 +175,25 @@ export async function updateCloudSqlStudentPassword(
     throw new Error('Database query failed. Please try again later.', { cause: error });
   }
 }
+
+export async function deleteCloudSqlStudentByEmailOrPhone(
+  email: string | null,
+  phone: string | null
+) {
+  const cleanEmail = email?.trim().toLowerCase() || '';
+  const cleanPhone = phone?.trim() || '';
+  if (!cleanEmail && !cleanPhone) return;
+  try {
+    const matchExpr =
+      cleanEmail && cleanPhone
+        ? or(sql`lower(${users.email}) = ${cleanEmail}`, eq(users.phone, cleanPhone))
+        : cleanEmail
+          ? sql`lower(${users.email}) = ${cleanEmail}`
+          : eq(users.phone, cleanPhone);
+
+    await db.delete(users).where(and(eq(users.role, 'student'), matchExpr));
+  } catch (error) {
+    console.error('Database student delete failed:', error);
+    throw new Error('Database query failed. Please try again later.', { cause: error });
+  }
+}

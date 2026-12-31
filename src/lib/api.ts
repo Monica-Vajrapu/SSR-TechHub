@@ -60,6 +60,9 @@ export async function apiRequest<T>(
   if (!headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
   }
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'SSR-TechHub');
+  }
 
   let usedSource: 'memory' | 'firebase' | 'none' = 'none';
   let sentToken: string | null = null;
@@ -76,6 +79,7 @@ export async function apiRequest<T>(
   const res = await fetch(path, {
     ...options,
     headers,
+    credentials: 'include',
   });
 
   const data = await res.json().catch(() => ({}));
@@ -92,9 +96,11 @@ export async function apiRequest<T>(
 
     if (
       res.status === 401 &&
-      sentToken &&
       !isCredentialAuthRoute(path) &&
-      ((usedSource === 'memory' && sentToken === inMemoryToken) || usedSource === 'firebase')
+      path !== '/api/auth/me' &&
+      ((usedSource === 'memory' && sentToken === inMemoryToken) ||
+        usedSource === 'firebase' ||
+        usedSource === 'none')
     ) {
       onUnauthorizedHandler?.();
     }

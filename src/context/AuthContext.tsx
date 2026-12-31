@@ -42,6 +42,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [clearClientSession]);
 
+  // Restore persistent session cookie automatically on page load / refresh / tab reopen
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ user: AuthUser; membership: Membership | null }>('/api/auth/me')
+      .then((res) => {
+        if (!active) return;
+        setUser((prev) => prev ?? res.user);
+        setMembership((prev) => prev ?? res.membership);
+      })
+      .catch(() => {
+        // Guest visitor or signed-out user — stay cleanly signed out
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Restore persistent Google (Firebase Auth) sessions automatically across refreshes and restarts
   useEffect(() => {
     let active = true;

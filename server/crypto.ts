@@ -32,6 +32,7 @@ export interface TokenPayload {
   userId: number;
   role: 'student' | 'admin';
   sessionId?: string;
+  email?: string;
   iat?: number;
   exp?: number | null;
 }
