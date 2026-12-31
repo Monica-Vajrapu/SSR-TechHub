@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  ArrowRight,
   Award,
   CheckCircle2,
   CheckSquare,
@@ -8,6 +9,8 @@ import {
   Download,
   Lock,
   Monitor,
+  PlayCircle,
+  Sparkles,
   Square,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -18,6 +21,7 @@ import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { downloadCertificatePdf } from '../lib/certificatePdf';
 import { formatDateShort, formatINR, LEVEL_BADGE_CLASSES } from '../lib/i18n';
+import { SITE_CONFIG } from '../lib/siteConfig';
 import type { Course, CourseCertificate, ModuleTestAttemptSummary } from '../types';
 
 interface CourseDetailPageProps {
@@ -28,7 +32,7 @@ interface CourseDetailPageProps {
 export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
   const { user, membership } = useAuth();
   const [course, setCourse] = useState<Course | null>(null);
-  const [lockedCourse, setLockedCourse] = useState<Course | null>(null);
+  const [paywallCourse, setPaywallCourse] = useState<Course | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [updatingProgress, setUpdatingProgress] = useState(false);
@@ -42,19 +46,11 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
   useEffect(() => {
     let active = true;
     setLoading(true);
-    setLockedCourse(null);
+    setPaywallCourse(null);
     apiRequest<{ course: Course }>(`/api/courses/${encodeURIComponent(slug)}`)
       .then((res) => {
         if (!active) return;
-        if (!res.course.enrolled) {
-          // Show Gemini-style payment alert popup for locked courses
-          setLockedCourse(res.course);
-          setCourse(null);
-          setError(null);
-          return;
-        }
         setCourse(res.course);
-        setLockedCourse(null);
         setError(null);
       })
       .catch((err) => {
@@ -68,7 +64,7 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
     return () => {
       active = false;
     };
-  }, [slug, user?.id, onNavigate]);
+  }, [slug, user?.id]);
 
   const toggleModuleComplete = async (moduleIdx: number) => {
     if (!course?.enrollment) return;
@@ -116,47 +112,6 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
     );
   }
 
-  if (lockedCourse) {
-    return (
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-20 text-center space-y-4">
-        <div className="h-14 w-14 rounded-2xl bg-cyan-100 text-[#007285] mx-auto flex items-center justify-center">
-          <Lock className="h-7 w-7" />
-        </div>
-        <h1 className="font-display text-2xl font-bold text-slate-900">
-          {lockedCourse.name} is Locked
-        </h1>
-        <p className="text-sm text-slate-600">
-          Complete the fee payment to unlock all modules, topics, tests, and your Student ID Card.
-        </p>
-        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-          <button
-            type="button"
-            onClick={() => onNavigate(`/courses/${encodeURIComponent(lockedCourse.slug)}/payment`)}
-            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-sm font-bold hover:brightness-105"
-          >
-            Pay {formatINR(lockedCourse.fee)} &amp; Unlock
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('/')}
-            className="px-5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-50"
-          >
-            Back to Courses
-          </button>
-        </div>
-
-        <CoursePaywallPopup
-          course={lockedCourse}
-          hasActiveMembership={membership?.status === 'active'}
-          onClose={() => onNavigate('/')}
-          onProceedToPayment={(targetSlug) =>
-            onNavigate(`/courses/${encodeURIComponent(targetSlug)}/payment`)
-          }
-        />
-      </div>
-    );
-  }
-
   if (error || !course) {
     return (
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-16 text-center space-y-4">
@@ -190,6 +145,7 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
     );
   }
 
+  const isEnrolled = Boolean(course.enrolled);
   const totalModules = course.totalChapters ?? course.syllabus.length;
   const totalTopics =
     course.totalTopics ??
@@ -204,6 +160,13 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
     attempts.length > 0
       ? Math.round(attempts.reduce((s, a) => s + a.percentage, 0) / attempts.length)
       : null;
+  const hasActiveMembership = membership?.status === 'active';
+  const discountedFee = Math.round(course.fee * (1 - SITE_CONFIG.labDiscountPercent / 100));
+
+  const requestStartCourse = () => {
+    if (isEnrolled) return;
+    setPaywallCourse(course);
+  };
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 space-y-8">
@@ -228,14 +191,20 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
         )}
       </div>
 
-      {/* Unlocked Course Overview */}
+      {/* Course Overview Card (Public Syllabus Preview or Enrolled Dashboard Header) */}
       <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           <div className="lg:col-span-8 space-y-4">
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500">
-              <span className="text-emerald-700 font-semibold">
-                {user?.role === 'admin' ? 'Admin Full Access' : 'Unlocked · Enrolled'}
-              </span>
+              {isEnrolled ? (
+                <span className="text-emerald-700 font-semibold">
+                  {user?.role === 'admin' ? 'Admin Full Access' : 'Unlocked · Enrolled'}
+                </span>
+              ) : (
+                <span className="text-[#007285] font-semibold">
+                  Syllabus Preview · Free to Explore
+                </span>
+              )}
               <span aria-hidden="true">·</span>
               <span className="text-cyan-700 font-semibold">{course.mode}</span>
               <span aria-hidden="true">·</span>
@@ -254,9 +223,25 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
             </h1>
 
             <p className="text-base text-slate-600 leading-relaxed">{course.description}</p>
+
+            {/* Quick Roadmap Numbers */}
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1 text-xs font-medium text-slate-700">
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                <strong className="font-mono-tabular">{totalModules}</strong> Structured Modules
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <ClipboardCheck className="h-4 w-4 text-[#008FA3]" />
+                <strong className="font-mono-tabular">{totalModules}</strong> Module Tests (5 MCQs
+                each)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Award className="h-4 w-4 text-amber-600" />1 Final Exam &amp; Verified Certificate
+              </span>
+            </div>
           </div>
 
-          {/* Enrollment, Modules & Test Summary Sidebar */}
+          {/* Enrollment, Modules & Start Course Sidebar */}
           <div className="lg:col-span-4 rounded-xl bg-slate-900 text-white p-6 space-y-4">
             {enrollment ? (
               <>
@@ -311,11 +296,13 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
                   )}
                   <div className="flex items-center justify-between text-slate-400">
                     <span>Enrolled On</span>
-                    <span className="font-mono-tabular">{formatDateShort(enrollment.enrolledAt)}</span>
+                    <span className="font-mono-tabular">
+                      {formatDateShort(enrollment.enrolledAt)}
+                    </span>
                   </div>
                 </div>
               </>
-            ) : (
+            ) : isEnrolled ? (
               <div className="space-y-2 text-xs">
                 <p className="text-cyan-400 font-semibold">Administrator Syllabus Preview</p>
                 <p className="text-slate-300 leading-relaxed">
@@ -326,12 +313,53 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
                   Fee: {formatINR(course.fee)}
                 </p>
               </div>
+            ) : (
+              <div className="space-y-4">
+                <div>
+                  <p className="text-[11px] font-medium text-cyan-300">
+                    Preview all chapters free · Pay to start
+                  </p>
+                  <div className="flex items-baseline gap-2 mt-1">
+                    <span className="font-mono-tabular text-2xl font-extrabold text-white">
+                      {formatINR(hasActiveMembership ? discountedFee : course.fee)}
+                    </span>
+                    {hasActiveMembership && (
+                      <span className="font-mono-tabular text-xs text-slate-400 line-through">
+                        {formatINR(course.fee)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-emerald-300 inline-flex items-center gap-1 mt-1">
+                    <Sparkles className="h-3 w-3" />
+                    <span>
+                      {hasActiveMembership
+                        ? `${SITE_CONFIG.labDiscountPercent}% Lab Pass discount applied`
+                        : `${formatINR(discountedFee)} with ₹${SITE_CONFIG.labFee} Lab Pass`}
+                    </span>
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={requestStartCourse}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#008FA3] to-[#22B59A] text-white text-sm font-bold hover:brightness-110 transition-all cursor-pointer"
+                >
+                  <PlayCircle className="h-4 w-4" />
+                  <span>Start Course</span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Payment is only needed when you start the course to unlock progress tracking,
+                  module tests, final exam, and certificate.
+                </p>
+              </div>
             )}
           </div>
         </div>
       </div>
 
-      {/* Full Unlocked Modules (Beginner to Advanced) + Single-Attempt Tests */}
+      {/* Full Modules (Visible Before Payment!) + Test Locations */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -339,7 +367,9 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
               Course Modules — Beginner to Advanced
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Every module includes 5 core topics and a single-attempt 5-question assessment.
+              {isEnrolled
+                ? 'Every module includes core topics and a single-attempt 5-question assessment.'
+                : 'All modules, topics, and test checkpoints are visible below. Pay only when you click Start Course.'}
             </p>
           </div>
           <span className="text-xs text-slate-500 inline-flex items-center gap-1.5">
@@ -376,11 +406,12 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
                       </h3>
                     </div>
                     <p className="text-xs text-slate-500 font-mono-tabular">
-                      {mod.topics.length} Topics · {mod.hours} · 5-MCQ Module Test (1 Attempt)
+                      {mod.topics.length} Topics · {mod.hours} · Module Test Here (5 MCQs, 1
+                      Attempt)
                     </p>
                   </div>
 
-                  {enrollment && (
+                  {enrollment ? (
                     <button
                       type="button"
                       disabled={updatingProgress}
@@ -398,23 +429,27 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
                       )}
                       <span>{isCompleted ? 'Completed' : 'Mark Completed'}</span>
                     </button>
+                  ) : (
+                    !isEnrolled && (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#007285]">
+                        <ClipboardCheck className="h-3.5 w-3.5" />
+                        <span>Includes Module Test</span>
+                      </span>
+                    )
                   )}
                 </div>
 
                 <ul className="p-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {mod.topics.map((topic, tIdx) => (
-                    <li
-                      key={tIdx}
-                      className="flex items-start gap-2.5 text-sm text-slate-700"
-                    >
+                    <li key={tIdx} className="flex items-start gap-2.5 text-sm text-slate-700">
                       <CheckCircle2 className="h-4 w-4 text-emerald-600 mt-0.5 shrink-0" />
                       <span>{topic}</span>
                     </li>
                   ))}
                 </ul>
 
-                {/* Module Test Action Bar (Enrolled Students Only) */}
-                {enrollment && (
+                {/* Module Test Checkpoint Bar */}
+                {enrollment ? (
                   <div className="px-6 py-3.5 bg-slate-50/70 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
                     {attempt ? (
                       <>
@@ -468,6 +503,34 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
                       </>
                     )}
                   </div>
+                ) : !isEnrolled ? (
+                  <div className="px-6 py-3.5 bg-cyan-50/50 border-t border-teal-100 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-xs text-slate-700">
+                      <ClipboardCheck className="h-4 w-4 text-[#007285] shrink-0" />
+                      <span>
+                        <strong>Module {String(idx + 1).padStart(2, '0')} Assessment:</strong> 5
+                        MCQs · Single attempt · Unlocks when you start the course
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={requestStartCourse}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-teal-300 bg-white text-[#007285] text-xs font-semibold hover:bg-cyan-50 transition-colors cursor-pointer"
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      <span>Start Course to Take Test</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="px-6 py-3.5 bg-slate-50/70 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+                    <div className="flex items-center gap-2">
+                      <ClipboardCheck className="h-4 w-4 text-cyan-700 shrink-0" />
+                      <span>
+                        <strong>Module {String(idx + 1).padStart(2, '0')} Assessment:</strong> 5
+                        MCQs · Single attempt (Included for enrolled students)
+                      </span>
+                    </div>
+                  </div>
                 )}
               </div>
             );
@@ -475,125 +538,174 @@ export function CourseDetailPage({ slug, onNavigate }: CourseDetailPageProps) {
         </div>
       </section>
 
-      {/* Final Course Assessment & Verified Certificate (SSR Technologies) */}
-      {user?.role === 'student' && enrollment && (
+      {/* Final Course Assessment & Verified Certificate Checkpoint */}
+      {!isEnrolled ? (
         <section className="rounded-2xl border-2 border-teal-200/80 bg-gradient-to-br from-cyan-50/70 via-white to-emerald-50/70 p-6 sm:p-7">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
             <div className="flex items-start gap-4">
-              <div
-                className={`h-12 w-12 rounded-xl flex items-center justify-center shrink-0 ${
-                  course.certificate
-                    ? 'bg-gradient-to-br from-[#007285] to-[#22B59A] text-white shadow-sm'
-                    : completedCount >= totalModules && totalModules > 0
-                      ? 'bg-[#007285]/15 text-[#007285]'
-                      : 'bg-slate-200 text-slate-500'
-                }`}
-              >
-                {course.certificate || (completedCount >= totalModules && totalModules > 0) ? (
-                  <Award className="h-6 w-6" />
-                ) : (
-                  <Lock className="h-5 w-5" />
-                )}
+              <div className="h-12 w-12 rounded-xl flex items-center justify-center shrink-0 bg-[#007285]/12 text-[#007285]">
+                <Award className="h-6 w-6" />
               </div>
               <div className="space-y-1">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[#007285]">
-                  SSR Technologies · Final Course Assessment &amp; Certificate
+                  Final Test Checkpoint · SSR Technologies Certificate
                 </p>
-                {course.certificate ? (
-                  <>
-                    <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900">
-                      Certificate Issued ({course.certificate.certificateCode})
-                    </h3>
-                    <p className="text-xs sm:text-sm text-slate-600">
-                      Score:{' '}
-                      <strong className="font-mono-tabular text-slate-900">
-                        {course.certificate.score}/{course.certificate.totalQuestions} (
-                        {course.certificate.percentage}%)
-                      </strong>{' '}
-                      · Grade:{' '}
-                      <strong className="text-emerald-700">{course.certificate.grade}</strong> ·
-                      Issued {formatDateShort(course.certificate.issuedAt)}
-                    </p>
-                  </>
-                ) : completedCount >= totalModules && totalModules > 0 ? (
-                  <>
-                    <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900">
-                      Course Complete! Take the Final Test &amp; Get Certified
-                    </h3>
-                    <p className="text-xs sm:text-sm text-slate-600">
-                      All {totalModules} modules completed. Pass the 12-question comprehensive exam
-                      (60%+) to unlock your downloadable PDF certificate from SSR Technologies.
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900">
-                      Final Course Test &amp; Verified Certificate
-                    </h3>
-                    <p className="text-xs sm:text-sm text-slate-600">
-                      Complete all {totalModules} modules ({completedCount}/{totalModules} done) to
-                      unlock the total-course assessment and earn your PDF certificate from SSR
-                      Technologies.
-                    </p>
-                  </>
-                )}
+                <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900">
+                  Final Course Exam (12 Questions) &amp; Verified PDF Certificate
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600">
+                  After completing all {totalModules} modules, unlock the final comprehensive test
+                  (60%+ pass score) to earn your downloadable verified certificate from SSR
+                  Technologies.
+                </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              {course.certificate ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={downloadingCert}
-                    onClick={async () => {
-                      if (!course.certificate) return;
-                      setDownloadingCert(true);
-                      try {
-                        await downloadCertificatePdf(course.certificate);
-                      } finally {
-                        setDownloadingCert(false);
-                      }
-                    }}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-xs sm:text-sm font-bold hover:brightness-105 disabled:opacity-60 transition-all cursor-pointer"
-                  >
-                    <Download className="h-4 w-4" />
-                    <span>{downloadingCert ? 'Generating PDF...' : 'Download Certificate PDF'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowFinalExam(true)}
-                    className="px-4 py-2.5 rounded-xl border border-teal-300 bg-white text-[#007285] text-xs sm:text-sm font-semibold hover:bg-cyan-50 transition-colors cursor-pointer"
-                  >
-                    View &amp; Review
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setShowFinalExam(true)}
-                  className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                    completedCount >= totalModules && totalModules > 0
-                      ? 'bg-gradient-to-r from-[#007285] to-[#22B59A] text-white hover:brightness-105 shadow-sm'
-                      : 'border border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+            <button
+              type="button"
+              onClick={requestStartCourse}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-xs sm:text-sm font-bold hover:brightness-105 transition-all shrink-0 cursor-pointer"
+            >
+              <PlayCircle className="h-4 w-4" />
+              <span>Start Course ({formatINR(hasActiveMembership ? discountedFee : course.fee)})</span>
+            </button>
+          </div>
+        </section>
+      ) : (
+        user?.role === 'student' &&
+        enrollment && (
+          <section className="rounded-2xl border-2 border-teal-200/80 bg-gradient-to-br from-cyan-50/70 via-white to-emerald-50/70 p-6 sm:p-7">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
+              <div className="flex items-start gap-4">
+                <div
+                  className={`h-12 w-12 rounded-xl flex items-center justify-center shrink-0 ${
+                    course.certificate
+                      ? 'bg-gradient-to-br from-[#007285] to-[#22B59A] text-white shadow-sm'
+                      : completedCount >= totalModules && totalModules > 0
+                        ? 'bg-[#007285]/15 text-[#007285]'
+                        : 'bg-slate-200 text-slate-500'
                   }`}
                 >
-                  {completedCount >= totalModules && totalModules > 0 ? (
+                  {course.certificate || (completedCount >= totalModules && totalModules > 0) ? (
+                    <Award className="h-6 w-6" />
+                  ) : (
+                    <Lock className="h-5 w-5" />
+                  )}
+                </div>
+                <div className="space-y-1">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#007285]">
+                    SSR Technologies · Final Course Assessment &amp; Certificate
+                  </p>
+                  {course.certificate ? (
                     <>
-                      <Award className="h-4 w-4" />
-                      <span>Start Final Course Test</span>
+                      <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900">
+                        Certificate Issued ({course.certificate.certificateCode})
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-600">
+                        Score:{' '}
+                        <strong className="font-mono-tabular text-slate-900">
+                          {course.certificate.score}/{course.certificate.totalQuestions} (
+                          {course.certificate.percentage}%)
+                        </strong>{' '}
+                        · Grade:{' '}
+                        <strong className="text-emerald-700">{course.certificate.grade}</strong> ·
+                        Issued {formatDateShort(course.certificate.issuedAt)}
+                      </p>
+                    </>
+                  ) : completedCount >= totalModules && totalModules > 0 ? (
+                    <>
+                      <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900">
+                        Course Complete! Take the Final Test &amp; Get Certified
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-600">
+                        All {totalModules} modules completed. Pass the 12-question comprehensive
+                        exam (60%+) to unlock your downloadable PDF certificate from SSR
+                        Technologies.
+                      </p>
                     </>
                   ) : (
                     <>
-                      <Lock className="h-4 w-4" />
-                      <span>Locked ({completedCount}/{totalModules} Modules)</span>
+                      <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900">
+                        Final Course Test &amp; Verified Certificate
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-600">
+                        Complete all {totalModules} modules ({completedCount}/{totalModules} done)
+                        to unlock the total-course assessment and earn your PDF certificate from SSR
+                        Technologies.
+                      </p>
                     </>
                   )}
-                </button>
-              )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {course.certificate ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={downloadingCert}
+                      onClick={async () => {
+                        if (!course.certificate) return;
+                        setDownloadingCert(true);
+                        try {
+                          await downloadCertificatePdf(course.certificate);
+                        } finally {
+                          setDownloadingCert(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#007285] to-[#22B59A] text-white text-xs sm:text-sm font-bold hover:brightness-105 disabled:opacity-60 transition-all cursor-pointer"
+                    >
+                      <Download className="h-4 w-4" />
+                      <span>
+                        {downloadingCert ? 'Generating PDF...' : 'Download Certificate PDF'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowFinalExam(true)}
+                      className="px-4 py-2.5 rounded-xl border border-teal-300 bg-white text-[#007285] text-xs sm:text-sm font-semibold hover:bg-cyan-50 transition-colors cursor-pointer"
+                    >
+                      View &amp; Review
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowFinalExam(true)}
+                    className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                      completedCount >= totalModules && totalModules > 0
+                        ? 'bg-gradient-to-r from-[#007285] to-[#22B59A] text-white hover:brightness-105 shadow-sm'
+                        : 'border border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {completedCount >= totalModules && totalModules > 0 ? (
+                      <>
+                        <Award className="h-4 w-4" />
+                        <span>Start Final Course Test</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="h-4 w-4" />
+                        <span>Locked ({completedCount}/{totalModules} Modules)</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        )
+      )}
+
+      {paywallCourse && (
+        <CoursePaywallPopup
+          course={paywallCourse}
+          hasActiveMembership={hasActiveMembership}
+          onClose={() => setPaywallCourse(null)}
+          onProceedToPayment={(targetSlug) =>
+            onNavigate(`/courses/${encodeURIComponent(targetSlug)}/payment`)
+          }
+        />
       )}
 
       {activeTestModule && (

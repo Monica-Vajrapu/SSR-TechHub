@@ -128,19 +128,26 @@ export function CourseQuickViewPopup({
           {/* Syllabus Preview */}
           {course.syllabus.length > 0 && (
             <div className="space-y-2.5">
-              <h4 className="font-display text-sm font-bold text-slate-900">
-                Module Roadmap (Beginner to Advanced)
-              </h4>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-display text-sm font-bold text-slate-900">
+                  Module Roadmap &amp; Tests ({course.syllabus.length} Modules + Final Exam)
+                </h4>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {course.syllabus.slice(0, 6).map((mod, idx) => (
                   <div
                     key={`${mod.title}-${idx}`}
-                    className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs"
+                    className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs space-y-0.5"
                   >
-                    <span className="font-mono-tabular font-bold text-[#008FA3]">
-                      0{idx + 1}.{' '}
-                    </span>
-                    <span className="font-semibold text-slate-800">{mod.title}</span>
+                    <div>
+                      <span className="font-mono-tabular font-bold text-[#008FA3]">
+                        0{idx + 1}.{' '}
+                      </span>
+                      <span className="font-semibold text-slate-800">{mod.title}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      {mod.topics?.length ?? 0} Topics · 5-MCQ Test
+                    </p>
                   </div>
                 ))}
               </div>
@@ -154,15 +161,11 @@ export function CourseQuickViewPopup({
             type="button"
             onClick={() => {
               onClose();
-              onNavigate(
-                course.enrolled
-                  ? `/courses/${course.slug}`
-                  : `/courses/${course.slug}/payment`
-              );
+              onNavigate(`/courses/${course.slug}`);
             }}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#007285] via-[#008FA3] to-[#22B59A] text-white text-sm font-bold hover:brightness-105 transition-all whitespace-nowrap"
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#007285] via-[#008FA3] to-[#22B59A] text-white text-sm font-bold hover:brightness-105 transition-all whitespace-nowrap cursor-pointer"
           >
-            <span>{course.enrolled ? 'Open Course' : 'Enroll Now'}</span>
+            <span>{course.enrolled ? 'Open Course' : 'View Modules & Tests'}</span>
             <ArrowRight className="h-4 w-4" />
           </button>
 

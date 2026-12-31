@@ -1289,7 +1289,10 @@ export function createApp(): express.Express {
           fee: r.fee,
           duration: r.duration,
           mode: r.mode,
-          syllabus: enrolled ? parsed : [],
+          syllabus: parsed.map((m, idx) => ({
+            ...m,
+            level: m.level || MODULE_LEVELS[idx] || 'Intermediate',
+          })),
           chapterPreviews,
           totalChapters,
           totalTopics,
@@ -1433,12 +1436,10 @@ export function createApp(): express.Express {
         fee: row.fee,
         duration: row.duration,
         mode: row.mode,
-        syllabus: enrolled
-          ? parsed.map((m, idx) => ({
-              ...m,
-              level: m.level || MODULE_LEVELS[idx] || 'Intermediate',
-            }))
-          : [],
+        syllabus: parsed.map((m, idx) => ({
+          ...m,
+          level: m.level || MODULE_LEVELS[idx] || 'Intermediate',
+        })),
         chapterPreviews,
         totalChapters,
         totalTopics,

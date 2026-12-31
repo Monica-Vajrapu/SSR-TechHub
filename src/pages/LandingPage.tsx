@@ -718,20 +718,14 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            if (course.enrolled) {
-                              onNavigate(`/courses/${course.slug}`);
-                            } else {
-                              setPaywallCourse(course);
-                            }
-                          }}
-                          className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-white text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                          onClick={() => onNavigate(`/courses/${course.slug}`)}
+                          className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-white text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                             course.enrolled
                               ? 'bg-emerald-700 hover:bg-emerald-800'
                               : 'bg-gradient-to-r from-[#007285] to-[#008FA3] hover:brightness-110'
                           }`}
                         >
-                          <span>{course.enrolled ? 'Open' : 'Enroll'}</span>
+                          <span>{course.enrolled ? 'Open' : 'View Syllabus'}</span>
                           <ArrowRight className="h-3.5 w-3.5" />
                         </button>
                       </div>
